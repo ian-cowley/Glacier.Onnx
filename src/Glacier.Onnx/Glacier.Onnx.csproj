@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>preview</LangVersion>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IsAotCompatible>true</IsAotCompatible>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <TieredPGO>true</TieredPGO>
+    <NoWarn>$(NoWarn);CS1591;CS8981</NoWarn>
+
+    <PackageId>Glacier.Onnx</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>Ian Cowley</Authors>
+    <Company>Glacier High-Performance Ecosystem</Company>
+    <Description>Pure C# .NET 10 Native AOT zero-dependency ONNX, TFLite FlatBuffers, TensorFlow GraphDef, Keras, and Safetensors model parser, converter, INT8/UINT8 quantized runtime, and SIMD-accelerated GraphSession execution engine.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/ian-cowley/Glacier.Onnx</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/ian-cowley/Glacier.Onnx.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>onnx;tflite;tensorflow;keras;safetensors;flatbuffers;protobuf;quantization;int8;simd;net10;aot;glacier</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReleaseNotes>v1.0.0: Initial release of pure C# Native AOT ONNX, TFLite FlatBuffers, TensorFlow GraphDef, Keras, and Safetensors parser/converter, per-tensor and per-channel INT8/UINT8 quantized runtime, SIMD-accelerated GraphSession engine, and glacier-convert CLI.</PackageReleaseNotes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Glacier.Onnx.Tests" />
+  </ItemGroup>
+</Project>
