@@ -89,6 +89,7 @@ public enum GlacierOpType
     QSoftmax,
     QMaxPool,
     QAveragePool,
+    QLinearGlobalAveragePool,
 
     Custom
 }

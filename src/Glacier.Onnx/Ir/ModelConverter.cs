@@ -561,6 +561,15 @@ public static class ModelConverter
         {
             gn.Outputs.Add(outp >= 0 ? tensorNames[outp] : string.Empty);
         }
+        if (isQuantized && op.Inputs.Count > 0 && op.Inputs[0] >= 0)
+        {
+            var inT = sg.Tensors[op.Inputs[0]];
+            if (inT.Quantization is { HasQuantization: true } iq && !gn.Attributes.ContainsKey("scale"))
+            {
+                gn.Attributes["scale"] = GlacierAttribute.Float(iq.Scale[0]);
+                gn.Attributes["zero_point"] = GlacierAttribute.Int(iq.ZeroPoint.Count > 0 ? iq.ZeroPoint[0] : 0);
+            }
+        }
         if (isQuantized && op.Outputs.Count > 0 && op.Outputs[0] >= 0)
         {
             var outT = sg.Tensors[op.Outputs[0]];
@@ -1044,6 +1053,7 @@ public static class ModelConverter
         "QLinearMatMul" => GlacierOpType.QLinearMatMul,
         "QLinearConv" => GlacierOpType.QLinearConv,
         "QLinearAdd" => GlacierOpType.QLinearAdd,
+        "QLinearGlobalAveragePool" => GlacierOpType.QLinearGlobalAveragePool,
         _ => GlacierOpType.Custom
     };
 

@@ -100,11 +100,28 @@ public sealed class CustomBackend : IGraphBackend
 | `validate` | Run constant folding, shape inference, and buffer planning. | `glacier-convert validate model.keras` |
 | `bench` | Measure average inference latency over synthetic inputs. | `glacier-convert bench model.onnx --runs 50` |
 
-## 7. Supported Operators (40+)
+## 7. Conformance Status and Supported Operators
 
-- **Linear & Convolution:** `MatMul`, `Gemm`, `Conv`, `DepthwiseConv`, `ConvTranspose`.
-- **Pooling & Normalization:** `MaxPool`, `AveragePool`, `GlobalAveragePool`, `GlobalMaxPool`, `BatchNormalization`, `LayerNormalization`.
+### Conformance-Verified Models and Formats
+
+`RealModelConformanceTests` validates the following formats and operators against `onnxruntime` and `ai-edge-litert` golden binaries:
+
+- **ONNX (`.onnx`):** `mnist-12.onnx` (FP32), `mnist-12-int8.onnx` (INT8/UINT8), and `squeezenet1.0-12-int8.onnx` (INT8/UINT8).
+- **TFLite (`.tflite`):** `mobilenet_v1_0.25_128.tflite` (FP32) and `mobilenet_v1_0.25_128_quant.tflite` (UINT8).
+- **Safetensors (`.safetensors`):** Round-trip header and raw tensor serialization verified against synthetic fixtures.
+
+### Experimental Formats and Operators
+
+The following formats and operators pass synthetic unit tests and are **experimental — not yet validated against real exports**:
+
+- **Formats:** TensorFlow `.pb` (`GraphDef` and `SavedModel`) and `.keras` ZIP / HDF5 (`Hdf5Reader`).
+- **Operators:** `ConvTranspose`, `BatchNormalization`, `LayerNormalization`, `Gemm`, `LSTM`, `GRU`, `Resize`, `Gather`, `Slice`, `Pad`, `Split`, `ReduceMean`, `ReduceSum`, `ReduceMax`, `ArgMax`, `QRelu`, `QRelu6`, `QLeakyRelu`, `QSigmoid`, `QTanh`, `QSoftmax`, `QMaxPool`, and `QAveragePool`.
+
+### Complete Operator Catalog
+
+- **Linear & Convolution:** `MatMul`, `Gemm` *(experimental)*, `Conv`, `DepthwiseConv`, `ConvTranspose` *(experimental)*.
+- **Pooling & Normalization:** `MaxPool`, `AveragePool`, `GlobalAveragePool` *(experimental)*, `GlobalMaxPool` *(experimental)*, `BatchNormalization` *(experimental)*, `LayerNormalization` *(experimental)*.
 - **Elementwise & Activations:** `Add`, `Sub`, `Mul`, `Div`, `Pow`, `Maximum`, `Minimum`, `Neg`, `Abs`, `Sqrt`, `Exp`, `Log`, `Erf`, `Relu`, `Relu6`, `LeakyRelu`, `Gelu`, `Sigmoid`, `Tanh`, `Silu`, `HardSwish`, `Softmax`, `Clip`.
-- **Tensor Manipulation & Reductions:** `Reshape`, `Transpose`, `Concat`, `Split`, `Gather`, `Slice`, `Pad`, `Flatten`, `Squeeze`, `Unsqueeze`, `Cast`, `Shape`, `Expand`, `ReduceMean`, `ReduceSum`, `ReduceMax`, `ArgMax`.
-- **Recurrent & Spatial:** `LSTM`, `GRU`, `Resize`.
-- **Quantized INT8/UINT8:** `QuantizeLinear`, `DequantizeLinear`, `QLinearMatMul`, `QLinearConv`, `QLinearAdd`, `QRelu`, `QRelu6`, `QLeakyRelu`, `QSigmoid`, `QTanh`, `QSoftmax`, `QMaxPool`, `QAveragePool`.
+- **Tensor Manipulation & Reductions:** `Reshape`, `Transpose`, `Concat`, `Split`, `Gather`, `Slice`, `Pad`, `Flatten`, `Squeeze`, `Unsqueeze`, `Cast`, `Shape`, `Expand`, `ReduceMean`, `ReduceSum`, `ReduceMax`, `ArgMax` *(untested against external exports except `Reshape`, `Transpose`, `Concat`)*.
+- **Recurrent & Spatial *(experimental — not yet validated against real exports)*:** `LSTM`, `GRU`, `Resize`.
+- **Quantized INT8/UINT8:** `QuantizeLinear`, `DequantizeLinear`, `QLinearMatMul`, `QLinearConv`, `QLinearAdd`, `QLinearGlobalAveragePool`, `QAveragePool`, plus `QRelu`/`QRelu6`/`QLeakyRelu`/`QSigmoid`/`QTanh`/`QSoftmax`/`QMaxPool` *(experimental)*.

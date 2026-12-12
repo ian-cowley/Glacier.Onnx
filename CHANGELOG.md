@@ -4,6 +4,17 @@ All notable changes to `Glacier.Onnx` appear in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.0-preview.1] - 2026-12-12
+
+### Added
+- **Real-Model Conformance Suite (`RealModelConformanceTests`):** Verified `GraphSession` against `onnxruntime` and `ai-edge-litert` goldens on `mnist-12.onnx`, `mnist-12-int8.onnx`, `squeezenet1.0-12-int8.onnx`, `mobilenet_v1_0.25_128.tflite`, and `mobilenet_v1_0.25_128_quant.tflite`.
+- **SIMD Quantized Kernels (`QuantizedKernels`):** Added K-contiguous B packing, zero-point algebraic decomposition, `AvxVnni` (`vpdpbusd`), `Avx2.MultiplyAddAdjacent`, `Dp.DotProduct` (ARM64), and vectorized requantization, plus 9 randomized bit-exactness tests against scalar.
+- **Quantized Graph Operators:** Added `QLinearGlobalAveragePool`, quantized `Int8`/`UInt8` `MaxPool`, general NumPy broadcasting in `QLinearAdd`, and fast 4D `NHWC <-> NCHW` `Transpose`.
+
+### Fixed
+- **ONNX `ModelProto` Wire Schema:** Fixed Protobuf field numbers `2..8` in `OnnxParser` and `OnnxWriter` to match official `onnx.proto3` (`producer_name=2`, `graph=7`, `opset_import=8`).
+- **CI Publishing Policy:** Restored strict `exit 1` in `.github/workflows/publish-nuget.yml` when NuGet publishing credentials are absent.
+
 ## [1.0.0] - 2026-12-12
 
 ### Added
@@ -12,6 +23,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **TensorFlow, Keras, and Safetensors Ingestion:** Added `TfGraphDefParser`, `TfGraphDefWriter`, `SafetensorsFile`, `Hdf5Reader`, and `KerasModelLoader` for `.pb`, `.keras` ZIP, `.h5`, and `.safetensors` models.
 - **Unified IR & Model Converter:** Added `GlacierGraph`, `GlacierGraphManifest`, and `ModelConverter` to convert `.onnx`, `.tflite`, `.pb`, and `.keras` models into `GlacierGraph` and `.safetensors` packages.
 - **INT8/UINT8 Affine Quantized Runtime:** Added `QuantizedKernels` supporting per-tensor and per-channel `QuantizeLinear`, `DequantizeLinear`, `QLinearMatMul`, `QLinearConv`, `QLinearAdd`, `QRelu`, `QRelu6`, `QLeakyRelu`, `QSigmoid`, `QTanh`, `QSoftmax`, `QMaxPool`, and `QAveragePool`.
-- **SIMD-Accelerated `GraphSession` Engine:** Added Kahn topological sorting, `ShapeInferenceEngine`, `ConstantFoldingPass`, liveness `BufferPlanner`/`BufferPool`, pluggable `IGraphBackend`, and 40+ SIMD-accelerated operators (`MatMul`, `Gemm`, `Conv`, `DepthwiseConv`, `ConvTranspose`, `MaxPool`, `AveragePool`, `GlobalAveragePool`, `BatchNormalization`, `LayerNormalization`, `LSTM`, `GRU`, `Resize`, and activations).
+- **SIMD-Accelerated `GraphSession` Engine:** Added Kahn topological sorting, `ShapeInferenceEngine`, `ConstantFoldingPass`, liveness `BufferPlanner`/`BufferPool`, pluggable `IGraphBackend`, and 40+ SIMD-accelerated operators.
 - **CLI Tool (`glacier-convert`):** Added `Glacier.Onnx.Cli` with `convert`, `inspect`, `validate`, and `bench` commands.
-- **Tests & Benchmarks:** Added 29 xUnit tests in `Glacier.Onnx.Tests` and a BenchmarkDotNet suite in `Glacier.Onnx.Benchmarks`.

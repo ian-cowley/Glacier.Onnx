@@ -1,0 +1,12 @@
+{
+  "name": "input",
+  "dtype": "uint8",
+  "shape": [
+    1,
+    128,
+    128,
+    3
+  ],
+  "scale": 0.0078125,
+  "zero_point": 128
+}

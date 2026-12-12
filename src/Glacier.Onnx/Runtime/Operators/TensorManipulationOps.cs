@@ -59,6 +59,87 @@ public static class TensorManipulationOps
             QuantizedAxis = x.QuantizedAxis
         };
 
+        // Fast-path 4D NHWC <-> NCHW transpose for bytes and float32
+        if (rank == 4 && perm.Length == 4)
+        {
+            if (perm[0] == 0 && perm[1] == 3 && perm[2] == 1 && perm[3] == 2)
+            {
+                // NHWC [N, H, W, C] -> NCHW [N, C, H, W]
+                int n = (int)x.Shape[0], h = (int)x.Shape[1], w = (int)x.Shape[2], c = (int)x.Shape[3];
+                int hw = h * w;
+                if (x.DataType is GlacierDataType.Int8 or GlacierDataType.UInt8 or GlacierDataType.Bool)
+                {
+                    byte[] src = x.ByteData, dst = outT.ByteData;
+                    for (int ni = 0; ni < n; ni++)
+                    {
+                        int nSrcBase = ni * hw * c;
+                        int nDstBase = ni * c * hw;
+                        for (int p = 0; p < hw; p++)
+                        {
+                            int sBase = nSrcBase + p * c;
+                            for (int ci = 0; ci < c; ci++)
+                                dst[nDstBase + ci * hw + p] = src[sBase + ci];
+                        }
+                    }
+                    return outT;
+                }
+                if (x.DataType == GlacierDataType.Float32)
+                {
+                    float[] src = x.FloatData, dst = outT.FloatData;
+                    for (int ni = 0; ni < n; ni++)
+                    {
+                        int nSrcBase = ni * hw * c;
+                        int nDstBase = ni * c * hw;
+                        for (int p = 0; p < hw; p++)
+                        {
+                            int sBase = nSrcBase + p * c;
+                            for (int ci = 0; ci < c; ci++)
+                                dst[nDstBase + ci * hw + p] = src[sBase + ci];
+                        }
+                    }
+                    return outT;
+                }
+            }
+            else if (perm[0] == 0 && perm[1] == 2 && perm[2] == 3 && perm[3] == 1)
+            {
+                // NCHW [N, C, H, W] -> NHWC [N, H, W, C]
+                int n = (int)x.Shape[0], c = (int)x.Shape[1], h = (int)x.Shape[2], w = (int)x.Shape[3];
+                int hw = h * w;
+                if (x.DataType is GlacierDataType.Int8 or GlacierDataType.UInt8 or GlacierDataType.Bool)
+                {
+                    byte[] src = x.ByteData, dst = outT.ByteData;
+                    for (int ni = 0; ni < n; ni++)
+                    {
+                        int nSrcBase = ni * c * hw;
+                        int nDstBase = ni * hw * c;
+                        for (int p = 0; p < hw; p++)
+                        {
+                            int dBase = nDstBase + p * c;
+                            for (int ci = 0; ci < c; ci++)
+                                dst[dBase + ci] = src[nSrcBase + ci * hw + p];
+                        }
+                    }
+                    return outT;
+                }
+                if (x.DataType == GlacierDataType.Float32)
+                {
+                    float[] src = x.FloatData, dst = outT.FloatData;
+                    for (int ni = 0; ni < n; ni++)
+                    {
+                        int nSrcBase = ni * c * hw;
+                        int nDstBase = ni * hw * c;
+                        for (int p = 0; p < hw; p++)
+                        {
+                            int dBase = nDstBase + p * c;
+                            for (int ci = 0; ci < c; ci++)
+                                dst[dBase + ci] = src[nSrcBase + ci * hw + p];
+                        }
+                    }
+                    return outT;
+                }
+            }
+        }
+
         for (long flat = 0; flat < total; flat++)
         {
             long rem = flat;

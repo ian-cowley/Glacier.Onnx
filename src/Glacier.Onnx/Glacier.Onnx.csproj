@@ -13,7 +13,7 @@
     <NoWarn>$(NoWarn);CS1591;CS8981</NoWarn>
 
     <PackageId>Glacier.Onnx</PackageId>
-    <Version>1.0.0</Version>
+    <Version>1.1.0-preview.1</Version>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier High-Performance Ecosystem</Company>
     <Description>Pure C# .NET 10 Native AOT zero-dependency ONNX, TFLite FlatBuffers, TensorFlow GraphDef, Keras, and Safetensors model parser, converter, INT8/UINT8 quantized runtime, and SIMD-accelerated GraphSession execution engine.</Description>
@@ -23,7 +23,7 @@
     <RepositoryType>git</RepositoryType>
     <PackageTags>onnx;tflite;tensorflow;keras;safetensors;flatbuffers;protobuf;quantization;int8;simd;net10;aot;glacier</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageReleaseNotes>v1.0.0: Initial release of pure C# Native AOT ONNX, TFLite FlatBuffers, TensorFlow GraphDef, Keras, and Safetensors parser/converter, per-tensor and per-channel INT8/UINT8 quantized runtime, SIMD-accelerated GraphSession engine, and glacier-convert CLI.</PackageReleaseNotes>
+    <PackageReleaseNotes>v1.1.0-preview.1: Added real ONNX Model Zoo (MNIST FP32/INT8, SqueezeNet INT8) and TFLite MobileNet v1 (FP32/UINT8) conformance suite, fixed ModelProto field numbers 2-8, added QLinearGlobalAveragePool and quantized MaxPool, and vectorized QuantizedKernels with AVX-VNNI / AVX2 MultiplyAddAdjacent / ARM64 DotProduct (72.2x QLinearMatMul and 26.2x QLinearConv2D speedup).</PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>

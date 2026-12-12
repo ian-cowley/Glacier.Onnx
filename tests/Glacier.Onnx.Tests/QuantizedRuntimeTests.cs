@@ -226,4 +226,84 @@ public class QuantizedRuntimeTests
         // Expected real: 1*0.5 + 0*(-0.5) + 1*0.5 + 1*0.5 = 1.5
         Assert.InRange(MathF.Abs(outMap["y_f"].AsFloats()[0] - 1.5f), 0f, 0.08f);
     }
+
+    [Theory]
+    [InlineData(17, 67, 31, GlacierDataType.Int8, GlacierDataType.Int8, GlacierDataType.Int8, false, false)]
+    [InlineData(13, 129, 19, GlacierDataType.Int8, GlacierDataType.Int8, GlacierDataType.Int8, true, true)]
+    [InlineData(9, 73, 41, GlacierDataType.UInt8, GlacierDataType.UInt8, GlacierDataType.UInt8, false, true)]
+    [InlineData(7, 65, 29, GlacierDataType.UInt8, GlacierDataType.Int8, GlacierDataType.Int8, true, false)]
+    [InlineData(11, 33, 15, GlacierDataType.Int8, GlacierDataType.UInt8, GlacierDataType.UInt8, false, true)]
+    [InlineData(5, 131, 65, GlacierDataType.Int8, GlacierDataType.Int8, GlacierDataType.Int8, true, false)]
+    public void QLinearMatMul_Simd_IsBitExactWithScalar_OnOddShapesAndTypes(
+        int m, int k, int n,
+        GlacierDataType aType, GlacierDataType bType, GlacierDataType yType,
+        bool perChannel, bool transB)
+    {
+        var rng = new Random(m * 1000 + k * 37 + n);
+        byte[] aBytes = new byte[m * k];
+        byte[] bBytes = new byte[k * n];
+        rng.NextBytes(aBytes);
+        rng.NextBytes(bBytes);
+
+        var a = new RuntimeTensor(aType, [m, k]) { ByteData = aBytes };
+        var b = new RuntimeTensor(bType, transB ? [n, k] : [k, n]) { ByteData = bBytes };
+
+        float aScale = 0.015f;
+        long aZp = aType == GlacierDataType.Int8 ? -7L : 123L;
+        float[] bScales = perChannel
+            ? Enumerable.Range(0, n).Select(i => 0.005f + (i % 7) * 0.002f).ToArray()
+            : [0.012f];
+        long[] bZps = perChannel
+            ? Enumerable.Range(0, n).Select(i => bType == GlacierDataType.Int8 ? (long)((i % 9) - 4) : (long)(120 + (i % 15))).ToArray()
+            : [bType == GlacierDataType.Int8 ? 3L : 128L];
+
+        int[] i32Bias = Enumerable.Range(0, n).Select(i => (i % 11) - 5).ToArray();
+        var bias = RuntimeTensor.FromInt32s(i32Bias, n);
+
+        float yScale = 0.25f;
+        long yZp = yType == GlacierDataType.Int8 ? -12L : 130L;
+
+        var simdRes = QuantizedKernels.QLinearMatMul(a, aScale, aZp, b, bScales, bZps, bias, yScale, yZp, yType, transB);
+        var scalarRes = QuantizedKernels.QLinearMatMulScalar(a, aScale, aZp, b, bScales, bZps, bias, yScale, yZp, yType, transB);
+
+        Assert.Equal(scalarRes.Shape, simdRes.Shape);
+        Assert.Equal(scalarRes.ByteData, simdRes.ByteData);
+    }
+
+    [Theory]
+    [InlineData(1, 7, 13, 11, 9, 3, 3, 1, 1, 1, 1, GlacierDataType.Int8, GlacierDataType.Int8, true)]
+    [InlineData(2, 5, 9, 10, 17, 3, 3, 2, 1, 1, 1, GlacierDataType.UInt8, GlacierDataType.Int8, true)]
+    [InlineData(1, 6, 8, 8, 6, 3, 3, 1, 1, 0, 6, GlacierDataType.UInt8, GlacierDataType.UInt8, false)]
+    public void QLinearConv2D_Simd_IsBitExactWithScalar_OnOddShapesAndGroups(
+        int batch, int inC, int inH, int inW, int outC,
+        int kH, int kW, int stride, int dil, int pad, int groups,
+        GlacierDataType xType, GlacierDataType wType, bool perChannel)
+    {
+        var rng = new Random(inC * 100 + outC * 13 + groups);
+        byte[] xBytes = new byte[batch * inC * inH * inW];
+        byte[] wBytes = new byte[outC * (inC / groups) * kH * kW];
+        rng.NextBytes(xBytes);
+        rng.NextBytes(wBytes);
+
+        var x = new RuntimeTensor(xType, [batch, inC, inH, inW]) { ByteData = xBytes };
+        var w = new RuntimeTensor(wType, [outC, inC / groups, kH, kW]) { ByteData = wBytes };
+        float xScale = 0.02f;
+        long xZp = xType == GlacierDataType.Int8 ? -5L : 128L;
+        float[] wScales = perChannel
+            ? Enumerable.Range(0, outC).Select(i => 0.008f + (i % 5) * 0.002f).ToArray()
+            : [0.01f];
+        long[] wZps = perChannel
+            ? Enumerable.Range(0, outC).Select(i => wType == GlacierDataType.Int8 ? (long)((i % 7) - 3) : (long)(125 + (i % 7))).ToArray()
+            : [wType == GlacierDataType.Int8 ? 2L : 128L];
+
+        var bias = RuntimeTensor.FromInt32s(Enumerable.Range(0, outC).Select(i => i * 3 - 7).ToArray(), outC);
+        float yScale = 0.5f;
+        long yZp = 128L;
+
+        var simdRes = QuantizedKernels.QLinearConv2D(x, xScale, xZp, w, wScales, wZps, bias, yScale, yZp, GlacierDataType.UInt8, stride, stride, pad, pad, pad, pad, dil, dil, groups);
+        var scalarRes = QuantizedKernels.QLinearConv2DScalar(x, xScale, xZp, w, wScales, wZps, bias, yScale, yZp, GlacierDataType.UInt8, stride, stride, pad, pad, pad, pad, dil, dil, groups);
+
+        Assert.Equal(scalarRes.Shape, simdRes.Shape);
+        Assert.Equal(scalarRes.ByteData, simdRes.ByteData);
+    }
 }

@@ -32,25 +32,25 @@ public static class OnnxParser
                     model.IrVersion = reader.ReadInt64();
                     break;
                 case 2:
-                    model.OpsetImports.Add(ParseOpsetId(reader.ReadBytesSpan()));
-                    break;
-                case 3:
                     model.ProducerName = reader.ReadString();
                     break;
-                case 4:
+                case 3:
                     model.ProducerVersion = reader.ReadString();
                     break;
-                case 5:
+                case 4:
                     model.Domain = reader.ReadString();
                     break;
-                case 6:
+                case 5:
                     model.ModelVersion = reader.ReadInt64();
                     break;
-                case 7:
+                case 6:
                     model.DocString = reader.ReadString();
                     break;
-                case 8:
+                case 7:
                     model.Graph = ParseGraph(reader.ReadBytesSpan());
+                    break;
+                case 8:
+                    model.OpsetImports.Add(ParseOpsetId(reader.ReadBytesSpan()));
                     break;
                 case 14:
                     var (k, v) = ParseStringStringEntry(reader.ReadBytesSpan());

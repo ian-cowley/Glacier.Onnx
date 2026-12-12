@@ -1,0 +1,10 @@
+{
+  "name": "MobilenetV1/Predictions/Reshape_1",
+  "dtype": "float32",
+  "shape": [
+    1,
+    1001
+  ],
+  "scale": 0.0,
+  "zero_point": 0
+}

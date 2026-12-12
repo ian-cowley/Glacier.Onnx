@@ -93,8 +93,8 @@ jobs:
         run: |
           EFFECTIVE_KEY="${OIDC_NUGET_KEY:-$LEGACY_NUGET_KEY}"
           if [ -z "$EFFECTIVE_KEY" ]; then
-            echo "::warning::Skipping nuget.org push: NuGet OIDC Trusted Publishing policy not yet configured for this repository (and NUGET_API_KEY secret is unset). Configure Trusted Publishing on nuget.org for ian-cowley/Glacier.Onnx and re-run."
-            exit 0
+            echo "::error::Neither NuGet OIDC Trusted Publishing key nor NUGET_API_KEY secret is available."
+            exit 1
           fi
           dotnet nuget push "packages/*.nupkg" --api-key "$EFFECTIVE_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
 

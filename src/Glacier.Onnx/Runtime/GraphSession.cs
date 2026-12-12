@@ -357,6 +357,7 @@ public sealed class GraphSession
             case GlacierOpType.QSoftmax:
             case GlacierOpType.QMaxPool:
             case GlacierOpType.QAveragePool:
+            case GlacierOpType.QLinearGlobalAveragePool:
                 return [QuantizedOps.Execute(node, inputs)];
 
             default:

@@ -13,7 +13,7 @@ public static class QuantizedOps
                 var x = inputs[0]!;
                 float[] scales = inputs.Count > 1 && inputs[1] is not null ? inputs[1]!.AsFloats() : [node.GetFloat("scale", 1f)];
                 long[] zps = inputs.Count > 2 && inputs[2] is not null ? inputs[2]!.AsInt64s() : [node.GetInt("zero_point", 0)];
-                int axis = (int)node.GetInt("axis", -1);
+                int axis = (int)node.GetInt("axis", scales.Length > 1 ? 1 : -1);
                 var outType = ParseOutDType(node, inputs.Count > 2 ? inputs[2]?.DataType : null);
                 return QuantizedKernels.QuantizeLinear(x, scales, zps, axis, outType);
             }
@@ -24,7 +24,7 @@ public static class QuantizedOps
                     : (x.QuantScales.Length > 0 ? x.QuantScales : [node.GetFloat("scale", 1f)]);
                 long[] zps = inputs.Count > 2 && inputs[2] is not null ? inputs[2]!.AsInt64s()
                     : (x.QuantZeroPoints.Length > 0 ? x.QuantZeroPoints : [node.GetInt("zero_point", 0)]);
-                int axis = node.Attributes.ContainsKey("axis") ? (int)node.GetInt("axis", -1) : x.QuantizedAxis;
+                int axis = node.Attributes.ContainsKey("axis") ? (int)node.GetInt("axis", 1) : (scales.Length > 1 ? (x.QuantizedAxis >= 0 ? x.QuantizedAxis : 1) : x.QuantizedAxis);
                 return QuantizedKernels.DequantizeLinear(x, scales, zps, axis);
             }
             case GlacierOpType.QLinearMatMul:
@@ -136,11 +136,13 @@ public static class QuantizedOps
             {
                 if (inputs.Count >= 8 && inputs[1]?.ElementCount == 1)
                 {
+                    var yZpT = inputs[7]!;
+                    var outType = yZpT.DataType is GlacierDataType.Int8 or GlacierDataType.UInt8 ? yZpT.DataType : inputs[0]!.DataType;
                     return QuantizedKernels.QLinearAdd(
                         inputs[0]!, inputs[1]!.AsFloats()[0], inputs[2]!.AsInt64s()[0],
                         inputs[3]!, inputs[4]!.AsFloats()[0], inputs[5]!.AsInt64s()[0],
-                        inputs[6]!.AsFloats()[0], inputs[7]!.AsInt64s()[0],
-                        inputs[0]!.DataType);
+                        inputs[6]!.AsFloats()[0], yZpT.AsInt64s()[0],
+                        outType);
                 }
                 var a = inputs[0]!;
                 var b = inputs[1]!;
@@ -194,6 +196,19 @@ public static class QuantizedOps
                 float outS = node.Attributes.ContainsKey("y_scale") ? node.GetFloat("y_scale", inS) : inS;
                 long outZp = node.Attributes.ContainsKey("y_zero_point") ? node.GetInt("y_zero_point", inZp) : inZp;
                 return QuantizedKernels.QuantizeLinear(pooled, [outS], [outZp], -1, ParseOutDType(node, x.DataType));
+            }
+            case GlacierOpType.QLinearGlobalAveragePool:
+            {
+                var x = inputs[0]!;
+                float xScale = inputs.Count > 1 && inputs[1] is not null ? inputs[1]!.AsFloats()[0] : GetScale(node, "scale", x);
+                long xZp = inputs.Count > 2 && inputs[2] is not null ? inputs[2]!.AsInt64s()[0] : GetZp(node, "zero_point", x);
+                float yScale = inputs.Count > 3 && inputs[3] is not null ? inputs[3]!.AsFloats()[0] : node.GetFloat("y_scale", xScale);
+                long yZp = inputs.Count > 4 && inputs[4] is not null ? inputs[4]!.AsInt64s()[0] : node.GetInt("y_zero_point", xZp);
+                var outType = inputs.Count > 4 && inputs[4] is { DataType: GlacierDataType.Int8 or GlacierDataType.UInt8 } yz
+                    ? yz.DataType
+                    : ParseOutDType(node, x.DataType);
+                bool channelsLast = node.GetInt("channels_last", 0) != 0;
+                return QuantizedKernels.QLinearGlobalAveragePool(x, xScale, xZp, yScale, yZp, outType, channelsLast);
             }
             default:
                 throw new NotSupportedException($"Unsupported quantized op: {node.OpType}");

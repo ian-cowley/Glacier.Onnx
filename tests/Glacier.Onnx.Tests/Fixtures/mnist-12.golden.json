@@ -1,0 +1,10 @@
+{
+  "name": "Plus214_Output_0",
+  "dtype": "float32",
+  "shape": [
+    1,
+    10
+  ],
+  "scale": 0.0,
+  "zero_point": 0
+}

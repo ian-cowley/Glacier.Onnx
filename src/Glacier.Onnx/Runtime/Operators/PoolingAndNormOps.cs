@@ -43,6 +43,49 @@ public static class PoolingAndNormOps
             ? (int)Math.Ceiling((inW + padL + padR - kW) / (double)sW) + 1
             : (inW + padL + padR - kW) / sW + 1;
 
+        if (isMax && x.DataType is GlacierDataType.Int8 or GlacierDataType.UInt8)
+        {
+            var qOut = new RuntimeTensor(x.DataType, [batch, channels, outH, outW])
+            {
+                QuantScales = [.. x.QuantScales],
+                QuantZeroPoints = [.. x.QuantZeroPoints],
+                QuantizedAxis = x.QuantizedAxis
+            };
+            bool isSigned = x.DataType == GlacierDataType.Int8;
+            byte[] bx = x.ByteData;
+            byte[] bdst = qOut.ByteData;
+            for (int n = 0; n < batch; n++)
+            {
+                for (int c = 0; c < channels; c++)
+                {
+                    int inOff = (n * channels + c) * inH * inW;
+                    int outOff = (n * channels + c) * outH * outW;
+                    for (int oh = 0; oh < outH; oh++)
+                    {
+                        for (int ow = 0; ow < outW; ow++)
+                        {
+                            int best = int.MinValue;
+                            for (int kh = 0; kh < kH; kh++)
+                            {
+                                int ih = oh * sH - padT + kh;
+                                if ((uint)ih >= (uint)inH) continue;
+                                for (int kw = 0; kw < kW; kw++)
+                                {
+                                    int iw = ow * sW - padL + kw;
+                                    if ((uint)iw >= (uint)inW) continue;
+                                    byte raw = bx[inOff + ih * inW + iw];
+                                    int v = isSigned ? (sbyte)raw : raw;
+                                    if (v > best) best = v;
+                                }
+                            }
+                            bdst[outOff + oh * outW + ow] = isSigned ? unchecked((byte)(sbyte)best) : (byte)best;
+                        }
+                    }
+                }
+            }
+            return qOut;
+        }
+
         var outT = new RuntimeTensor(GlacierDataType.Float32, [batch, channels, outH, outW]);
         float[] fx = x.AsFloats();
         float[] dst = outT.FloatData;

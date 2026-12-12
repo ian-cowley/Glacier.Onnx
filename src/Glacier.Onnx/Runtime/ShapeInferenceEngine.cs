@@ -129,6 +129,7 @@ public static class ShapeInferenceEngine
 
             case GlacierOpType.GlobalAveragePool:
             case GlacierOpType.GlobalMaxPool:
+            case GlacierOpType.QLinearGlobalAveragePool:
                 if (s0 is null || s0.Length < 2) return null;
                 return [s0[0], s0[1], .. Enumerable.Repeat(1L, s0.Length - 2)];
 

@@ -1,0 +1,12 @@
+{
+  "name": "input",
+  "dtype": "float32",
+  "shape": [
+    1,
+    128,
+    128,
+    3
+  ],
+  "scale": 0.0,
+  "zero_point": 0
+}

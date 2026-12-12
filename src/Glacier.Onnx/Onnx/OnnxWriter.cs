@@ -30,20 +30,20 @@ public static class OnnxWriter
     private static void WriteModel(ProtobufWriter w, OnnxModel model)
     {
         if (model.IrVersion != 0) w.WriteInt64Field(1, model.IrVersion);
+        if (!string.IsNullOrEmpty(model.ProducerName)) w.WriteStringField(2, model.ProducerName);
+        if (!string.IsNullOrEmpty(model.ProducerVersion)) w.WriteStringField(3, model.ProducerVersion);
+        if (!string.IsNullOrEmpty(model.Domain)) w.WriteStringField(4, model.Domain);
+        if (model.ModelVersion != 0) w.WriteInt64Field(5, model.ModelVersion);
+        if (!string.IsNullOrEmpty(model.DocString)) w.WriteStringField(6, model.DocString);
+        w.WriteMessageField(7, sub => WriteGraph(sub, model.Graph));
         foreach (var opset in model.OpsetImports)
         {
-            w.WriteMessageField(2, sub =>
+            w.WriteMessageField(8, sub =>
             {
                 if (!string.IsNullOrEmpty(opset.Domain)) sub.WriteStringField(1, opset.Domain);
                 if (opset.Version != 0) sub.WriteInt64Field(2, opset.Version);
             });
         }
-        if (!string.IsNullOrEmpty(model.ProducerName)) w.WriteStringField(3, model.ProducerName);
-        if (!string.IsNullOrEmpty(model.ProducerVersion)) w.WriteStringField(4, model.ProducerVersion);
-        if (!string.IsNullOrEmpty(model.Domain)) w.WriteStringField(5, model.Domain);
-        if (model.ModelVersion != 0) w.WriteInt64Field(6, model.ModelVersion);
-        if (!string.IsNullOrEmpty(model.DocString)) w.WriteStringField(7, model.DocString);
-        w.WriteMessageField(8, sub => WriteGraph(sub, model.Graph));
         foreach (var kvp in model.MetadataProps)
         {
             w.WriteMessageField(14, sub =>

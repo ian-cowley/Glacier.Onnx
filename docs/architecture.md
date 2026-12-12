@@ -18,7 +18,8 @@
 
 - **Runtime & Language:** Target `net10.0` with `Nullable=enable`, `AllowUnsafeBlocks=true`, and `TreatWarningsAsErrors=true`.
 - **No Reflection Serialization:** Parse JSON headers and manifests exclusively with `Utf8JsonReader`, `Utf8JsonWriter`, and `JsonDocument`.
-- **Supported Input Formats:** `.onnx` (`ModelProto`), `.tflite` (`"TFL3"` FlatBuffers), TensorFlow `.pb` (`GraphDef` and `SavedModel`), `.keras` ZIP archives, and `.safetensors` + `.glacier.json`.
+- **Conformance-Tested Input Formats:** `.onnx` (`ModelProto`: MNIST FP32/INT8, SqueezeNet INT8) and `.tflite` (`"TFL3"` FlatBuffers: MobileNet v1 FP32/UINT8).
+- **Experimental Input Formats (`not yet validated against real exports`):** TensorFlow `.pb` (`GraphDef` and `SavedModel`) and `.keras` ZIP archives / HDF5.
 
 ## 3. Context and Scope
 
@@ -43,7 +44,7 @@ flowchart LR
 
 - **Hand-Rolled Wire Codecs:** `ProtobufReader`/`ProtobufWriter` and `FlatBuffersReader`/`FlatBuffersWriter` parse binary model graphs directly from `ReadOnlySpan<byte>` without generated code bloat.
 - **Canonical NCHW Normalization:** `ModelConverter` transposes NHWC TFLite, TensorFlow, and Keras convolution layouts into NCHW at load time so one kernel suite handles all formats.
-- **Per-Tensor & Per-Channel Affine Quantization:** `QuantizedKernels` accumulates INT8/UINT8 products in `int32`, adds `int32` biases, and rescales outputs via affine scale and zero-point parameters.
+- **Per-Tensor & Per-Channel Affine Quantization:** `QuantizedKernels` packs B K-contiguous, applies zero-point algebraic decomposition, dispatches `AvxVnni`, `Avx2.MultiplyAddAdjacent`, or ARM64 `Dp.DotProduct` (`int32` accumulators), and vectorizes requantization.
 
 ## 5. Building Block View
 
