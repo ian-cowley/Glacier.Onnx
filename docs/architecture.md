@@ -24,20 +24,22 @@
 ## 3. Context and Scope
 
 ```mermaid
-%%{init: {'theme': 'dark', 'themeVariables': { 'darkMode': true }}}%%
+%%{init: {'theme': 'base', 'themeVariables': {
+  'background': '#0f1014',
+  'primaryColor': '#181a20',
+  'primaryTextColor': '#e5e7eb',
+  'primaryBorderColor': '#06b6d4',
+  'lineColor': '#8b93a3',
+  'secondaryColor': '#131419',
+  'tertiaryColor': '#1e2028',
+  'fontFamily': 'Inter, Segoe UI, sans-serif'
+}}}%%
 flowchart LR
     Inputs["ONNX / TFLite / TF .pb / Keras .keras"] -->|Parse| Converter["ModelConverter\n(Canonical IR Builder)"]
     Converter -->|Normalize| Graph["GlacierGraph\n(Canonical NCHW IR)"]
     Graph -->|Export| Safetensors[".safetensors + .glacier.json"]
     Graph -->|Compile| Session["GraphSession\n(Fold + Plan + Infer Shapes)"]
     Session -->|Dispatch| Backend["IGraphBackend / SIMD CPU"]
-
-    style Inputs fill:#238636,stroke:#3fb950,stroke-width:2px,color:#ffffff
-    style Converter fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
-    style Graph fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
-    style Safetensors fill:#238636,stroke:#3fb950,stroke-width:2px,color:#ffffff
-    style Session fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
-    style Backend fill:#8957e5,stroke:#bc8cff,stroke-width:2px,color:#ffffff
 ```
 
 ## 4. Solution Strategy
@@ -49,7 +51,16 @@ flowchart LR
 ## 5. Building Block View
 
 ```mermaid
-%%{init: {'theme': 'dark', 'themeVariables': { 'darkMode': true }}}%%
+%%{init: {'theme': 'base', 'themeVariables': {
+  'background': '#0f1014',
+  'primaryColor': '#181a20',
+  'primaryTextColor': '#e5e7eb',
+  'primaryBorderColor': '#06b6d4',
+  'lineColor': '#8b93a3',
+  'secondaryColor': '#131419',
+  'tertiaryColor': '#1e2028',
+  'fontFamily': 'Inter, Segoe UI, sans-serif'
+}}}%%
 flowchart TD
     subgraph Codecs["Binary Format Codecs"]
         PB["Protobuf + OnnxParser / TfGraphDefParser"]
@@ -78,18 +89,6 @@ flowchart TD
     GS --> DEL
     GS --> SIMD
     GS --> QK
-
-    style PB fill:#238636,stroke:#3fb950,stroke-width:2px,color:#ffffff
-    style FB fill:#238636,stroke:#3fb950,stroke-width:2px,color:#ffffff
-    style ST fill:#238636,stroke:#3fb950,stroke-width:2px,color:#ffffff
-    style GG fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
-    style CF fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
-    style SI fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
-    style BP fill:#238636,stroke:#3fb950,stroke-width:2px,color:#ffffff
-    style GS fill:#1f6feb,stroke:#58a6ff,stroke-width:2px,color:#ffffff
-    style SIMD fill:#8957e5,stroke:#bc8cff,stroke-width:2px,color:#ffffff
-    style QK fill:#8957e5,stroke:#bc8cff,stroke-width:2px,color:#ffffff
-    style DEL fill:#da3633,stroke:#f85149,stroke-width:2px,color:#ffffff
 ```
 
 ## 6. Runtime View
