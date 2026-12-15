@@ -1,6 +1,6 @@
 # Tutorial 01: Getting Started with Glacier.Onnx
 
-This tutorial walks through loading a conformance-tested `.onnx` or `.tflite` model in pure C#, compiling a `GraphSession`, running quantized or float inference, and exporting weights to `.safetensors`.
+This tutorial walks through loading a conformance-tested `.onnx` or `.tflite` model in pure C#, compiling a `GraphSession` (`v2.0.1`), running zero-allocation steady-state inference with `ExecutionWorkspace`, optionally offloading subgraphs via `Glacier.Onnx.Gpu` (`Glacier.Gpu 2.0.0`), and exporting weights to `.safetensors`.
 
 ## Prerequisites
 
@@ -11,7 +11,9 @@ This tutorial walks through loading a conformance-tested `.onnx` or `.tflite` mo
 ```bash
 dotnet new console -n OnnxQuickstart
 cd OnnxQuickstart
-dotnet add package Glacier.Onnx --prerelease
+dotnet add package Glacier.Onnx
+# Optional multi-vendor GPU subgraph backend (CUDA, HIP, Vulkan, DirectML):
+dotnet add package Glacier.Onnx.Gpu
 ```
 
 If developing against a local repository clone:
@@ -22,7 +24,7 @@ dotnet add reference ../Glacier.Onnx/src/Glacier.Onnx/Glacier.Onnx.csproj
 
 ## Step 2: Compile and Run an ONNX Model
 
-`ModelConverter.LoadAuto` reads `.onnx`, `.tflite`, `.pb`, `.keras`, and `.glacier.json` files into canonical NCHW `GlacierGraph` IR, and `GraphSession.Compile` folds constant subgraphs and plans reusable activation buffers:
+`ModelConverter.LoadAuto` reads `.onnx`, `.tflite`, `.pb`, `.keras`, and `.glacier.json` files into canonical NCHW `GlacierGraph` IR. `GraphSession.Compile` runs `GraphOptimizer` (`Conv+BN` folding, operator fusion, `FunctionProto` inlining), folds constant subgraphs, and plans reusable activation buffers:
 
 ```csharp
 using Glacier.Onnx.Ir;
@@ -31,7 +33,7 @@ using Glacier.Onnx.Runtime;
 
 OnnxModel model = OnnxParser.ParseFile("mnist-12-int8.onnx");
 GlacierGraph graph = ModelConverter.FromOnnx(model);
-GraphSession session = GraphSession.Compile(graph);
+using GraphSession session = GraphSession.Compile(graph);
 
 float[] pixels = new float[1 * 1 * 28 * 28];
 var inputs = new Dictionary<string, RuntimeTensor>
@@ -42,6 +44,14 @@ var inputs = new Dictionary<string, RuntimeTensor>
 Dictionary<string, RuntimeTensor> outputs = session.Run(inputs);
 float[] scores = outputs.Values.First().AsFloats();
 Console.WriteLine($"Output length: {scores.Length}, Top class: {Array.IndexOf(scores, scores.Max())}");
+```
+
+For zero-allocation steady-state loops (`1.191 us` MLP / `5.914 us` Conv+BN+Relu+GAP+FC, `0 B` allocated), reuse an `ExecutionWorkspace` with `Span` overloads:
+
+```csharp
+ExecutionWorkspace workspace = session.CreateWorkspace();
+float[] outputScores = new float[10];
+session.Run(pixels.AsSpan(), outputScores.AsSpan(), workspace);
 ```
 
 ## Step 3: Quantize Inputs for TFLite and Export Safetensors
@@ -69,6 +79,6 @@ You can test bundled conformance fixtures directly by running `dotnet test Glaci
 
 ## Next Steps
 
-- Read the [User Manual](../manual.md) for `glacier-convert` CLI usage and `IGraphBackend` delegates.
-- Inspect [Architecture](../architecture.md) for canonical NCHW normalization, `BufferPlanner`, and AVX-VNNI packing details.
-- Check [Full Benchmark Results](../benchmarks.md) for INT8 vs. FP32 timings.
+- Read the [User Manual](../manual.md) for `ExecutionWorkspace`, `RuntimeTensorView`, `GlacierGpuGraphBackend`, and `glacier-convert` CLI usage.
+- Inspect [Architecture](../architecture.md) for `GraphOptimizer`, `MemoryMappedTensorStore`, `BufferPlanner`, and AVX-512 / AVX-VNNI kernels.
+- Check [Full Benchmark Results](../benchmarks.md) for `v2.0` FP32, INT8, INT4 `MatMulNBits`, and `GQA Attention` timings.

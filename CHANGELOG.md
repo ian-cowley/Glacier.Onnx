@@ -4,6 +4,12 @@ All notable changes to `Glacier.Onnx` appear in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [2.0.1] - 2026-12-15
+
+### Changed
+- Aligned `Glacier.Gpu` NuGet dependency to `2.0.0` across `Glacier.Onnx.Gpu`.
+- Refreshed `docs/architecture.md`, `docs/manual.md`, and `docs/tutorials/01_getting_started.md` for `v2.0` zero-allocation `ExecutionWorkspace` APIs, `GraphOptimizer`, Opset 21–23 operators, `Glacier.Onnx.Gpu`, and `Glacier.Gpu 2.0.0`.
+
 ## [2.0.0] - 2026-12-15
 
 ### Added
