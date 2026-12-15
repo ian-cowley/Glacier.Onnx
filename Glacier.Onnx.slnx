@@ -2,9 +2,11 @@
   <Folder Name="/src/">
     <Project Path="src/Glacier.Onnx/Glacier.Onnx.csproj" />
     <Project Path="src/Glacier.Onnx.Cli/Glacier.Onnx.Cli.csproj" />
+    <Project Path="src/Glacier.Onnx.Gpu/Glacier.Onnx.Gpu.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Glacier.Onnx.Tests/Glacier.Onnx.Tests.csproj" />
+    <Project Path="tests/Glacier.Onnx.Gpu.Tests/Glacier.Onnx.Gpu.Tests.csproj" />
   </Folder>
   <Folder Name="/benchmarks/">
     <Project Path="benchmarks/Glacier.Onnx.Benchmarks/Glacier.Onnx.Benchmarks.csproj" />

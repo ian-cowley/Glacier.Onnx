@@ -6,62 +6,129 @@ public static class QuantizedOps
 {
     public static RuntimeTensor Execute(GlacierNode node, IReadOnlyList<RuntimeTensor?> inputs)
     {
+        return ExecuteCore(node, inputs, null, null, null);
+    }
+
+    internal static RuntimeTensor ExecuteInto(
+        GlacierNode node,
+        IReadOnlyList<RuntimeTensor?> inputs,
+        ExecutionWorkspace workspace,
+        int outSlot,
+        PreparedQuantizedWeight? preparedWeight = null)
+    {
+        return ExecuteCore(node, inputs, workspace, outSlot, preparedWeight);
+    }
+
+    private static RuntimeTensor ExecuteCore(
+        GlacierNode node,
+        IReadOnlyList<RuntimeTensor?> inputs,
+        ExecutionWorkspace? workspace,
+        int? outSlot,
+        PreparedQuantizedWeight? preparedWeight)
+    {
         switch (node.OpType)
         {
             case GlacierOpType.QuantizeLinear:
             {
                 var x = inputs[0]!;
-                float[] scales = inputs.Count > 1 && inputs[1] is not null ? inputs[1]!.AsFloats() : [node.GetFloat("scale", 1f)];
-                long[] zps = inputs.Count > 2 && inputs[2] is not null ? inputs[2]!.AsInt64s() : [node.GetInt("zero_point", 0)];
-                int axis = (int)node.GetInt("axis", scales.Length > 1 ? 1 : -1);
-                var outType = ParseOutDType(node, inputs.Count > 2 ? inputs[2]?.DataType : null);
+                var sT = inputs.Count > 1 ? inputs[1] : null;
+                var zT = inputs.Count > 2 ? inputs[2] : null;
+                int blockSize = (int)node.GetInt("block_size", 0);
+                var outType = ParseOutDType(node, zT?.DataType);
+                int axis = (int)node.GetInt("axis", (sT?.ElementCount ?? 1) > 1 ? 1 : -1);
+                if (blockSize > 0 || outType is GlacierDataType.Int4 or GlacierDataType.UInt4 ||
+                    x.DataType is GlacierDataType.Float16 or GlacierDataType.BFloat16)
+                {
+                    var sFallback = sT ?? new RuntimeTensor(GlacierDataType.Float32, [1]) { FloatData = [node.GetFloat("scale", 1f)] };
+                    if (workspace is not null && outSlot is int slot)
+                    {
+                        var dst = workspace.RentOutputTensor(slot, outType, x.Shape);
+                        BlockQuantizedOps.QuantizeLinearBlockwiseInto(x, sFallback, zT, dst, axis < 0 ? 0 : axis, blockSize > 0 ? blockSize : 32);
+                        return dst;
+                    }
+                    return BlockQuantizedOps.QuantizeLinearBlockwise(x, sFallback, zT, outType, axis < 0 ? 0 : axis, blockSize > 0 ? blockSize : 32);
+                }
+                float[] scales = sT is not null ? sT.AsFloats() : [node.GetFloat("scale", 1f)];
+                long[] zps = zT is not null ? zT.AsInt64s() : [node.GetInt("zero_point", 0)];
                 return QuantizedKernels.QuantizeLinear(x, scales, zps, axis, outType);
             }
             case GlacierOpType.DequantizeLinear:
             {
                 var x = inputs[0]!;
-                float[] scales = inputs.Count > 1 && inputs[1] is not null ? inputs[1]!.AsFloats()
+                var sT = inputs.Count > 1 ? inputs[1] : null;
+                var zT = inputs.Count > 2 ? inputs[2] : null;
+                int blockSize = (int)node.GetInt("block_size", 0);
+                int axis = node.Attributes.ContainsKey("axis")
+                    ? (int)node.GetInt("axis", 1)
+                    : ((sT?.ElementCount ?? x.QuantScales.Length) > 1 ? (x.QuantizedAxis >= 0 ? x.QuantizedAxis : 1) : x.QuantizedAxis);
+                if (blockSize > 0 || x.DataType is GlacierDataType.Int4 or GlacierDataType.UInt4 ||
+                    sT?.DataType is GlacierDataType.Float16 or GlacierDataType.BFloat16)
+                {
+                    var sFallback = sT ?? new RuntimeTensor(GlacierDataType.Float32, [Math.Max(1, x.QuantScales.Length)]) { FloatData = x.QuantScales.Length > 0 ? x.QuantScales : [node.GetFloat("scale", 1f)] };
+                    var outDt = sT?.DataType is GlacierDataType.Float16 or GlacierDataType.BFloat16 ? sT.DataType : GlacierDataType.Float32;
+                    if (workspace is not null && outSlot is int slot)
+                    {
+                        var dst = workspace.RentOutputTensor(slot, outDt, x.Shape);
+                        BlockQuantizedOps.DequantizeLinearBlockwiseInto(x, sFallback, zT, dst, axis < 0 ? 0 : axis, blockSize > 0 ? blockSize : 32);
+                        return dst;
+                    }
+                    return BlockQuantizedOps.DequantizeLinearBlockwise(x, sFallback, zT, outDt, axis < 0 ? 0 : axis, blockSize > 0 ? blockSize : 32);
+                }
+                float[] scales = sT is not null ? sT.AsFloats()
                     : (x.QuantScales.Length > 0 ? x.QuantScales : [node.GetFloat("scale", 1f)]);
-                long[] zps = inputs.Count > 2 && inputs[2] is not null ? inputs[2]!.AsInt64s()
+                long[] zps = zT is not null ? zT.AsInt64s()
                     : (x.QuantZeroPoints.Length > 0 ? x.QuantZeroPoints : [node.GetInt("zero_point", 0)]);
-                int axis = node.Attributes.ContainsKey("axis") ? (int)node.GetInt("axis", 1) : (scales.Length > 1 ? (x.QuantizedAxis >= 0 ? x.QuantizedAxis : 1) : x.QuantizedAxis);
                 return QuantizedKernels.DequantizeLinear(x, scales, zps, axis);
             }
             case GlacierOpType.QLinearMatMul:
             {
-                // Supports ONNX QLinearMatMul(a, a_scale, a_zp, b, b_scale, b_zp, y_scale, y_zp)
-                // AND TFLite style(a, b, [bias]) with quant metadata on tensors/attributes
+                RuntimeTensor a, b;
+                RuntimeTensor? bias = null;
+                float aScale, yScale;
+                long aZp, yZp;
+                float[] bScales;
+                long[] bZps;
+                GlacierDataType outType;
+                bool transB = node.GetInt("transB", 0) != 0;
+
                 if (inputs.Count >= 8 && inputs[1] is { } aScaleT && inputs[2] is { } aZpT &&
                     inputs[4] is { } bScaleT && inputs[5] is { } bZpT &&
                     inputs[6] is { } yScaleT && inputs[7] is { } yZpT)
                 {
-                    var a = inputs[0]!;
-                    var b = inputs[3]!;
-                    float aScale = aScaleT.AsFloats()[0];
-                    long aZp = aZpT.AsInt64s()[0];
-                    float[] bScales = bScaleT.AsFloats();
-                    long[] bZps = bZpT.AsInt64s();
-                    float yScale = yScaleT.AsFloats()[0];
-                    long yZp = yZpT.AsInt64s()[0];
-                    var outType = yZpT.DataType is GlacierDataType.Int8 or GlacierDataType.UInt8 ? yZpT.DataType : a.DataType;
-                    return QuantizedKernels.QLinearMatMul(a, aScale, aZp, b, bScales, bZps, null, yScale, yZp, outType, node.GetInt("transB", 0) != 0);
+                    a = inputs[0]!;
+                    b = inputs[3]!;
+                    aScale = aScaleT.AsFloats()[0];
+                    aZp = aZpT.AsInt64s()[0];
+                    bScales = bScaleT.AsFloats();
+                    bZps = bZpT.AsInt64s();
+                    yScale = yScaleT.AsFloats()[0];
+                    yZp = yZpT.AsInt64s()[0];
+                    outType = yZpT.DataType is GlacierDataType.Int8 or GlacierDataType.UInt8 ? yZpT.DataType : a.DataType;
                 }
                 else
                 {
-                    var a = inputs[0]!;
-                    var b = inputs[1]!;
-                    var bias = inputs.Count > 2 ? inputs[2] : null;
-                    float aScale = GetScale(node, "a_scale", a);
-                    long aZp = GetZp(node, "a_zero_point", a);
-                    float[] bScales = node.Attributes.ContainsKey("b_scales") ? node.GetFloats("b_scales")
+                    a = inputs[0]!;
+                    b = inputs[1]!;
+                    bias = inputs.Count > 2 ? inputs[2] : null;
+                    aScale = GetScale(node, "a_scale", a);
+                    aZp = GetZp(node, "a_zero_point", a);
+                    bScales = node.Attributes.ContainsKey("b_scales") ? node.GetFloats("b_scales")
                         : (b.QuantScales.Length > 0 ? b.QuantScales : [node.GetFloat("b_scale", 1f)]);
-                    long[] bZps = node.Attributes.ContainsKey("b_zero_points") ? node.GetInts("b_zero_points")
+                    bZps = node.Attributes.ContainsKey("b_zero_points") ? node.GetInts("b_zero_points")
                         : (b.QuantZeroPoints.Length > 0 ? b.QuantZeroPoints : [node.GetInt("b_zero_point", 0)]);
-                    float yScale = node.GetFloat("y_scale", 1f);
-                    long yZp = node.GetInt("y_zero_point", 0);
-                    var outType = ParseOutDType(node, a.DataType);
-                    return QuantizedKernels.QLinearMatMul(a, aScale, aZp, b, bScales, bZps, bias, yScale, yZp, outType, node.GetInt("transB", 0) != 0);
+                    yScale = node.GetFloat("y_scale", 1f);
+                    yZp = node.GetInt("y_zero_point", 0);
+                    outType = ParseOutDType(node, a.DataType);
                 }
+
+                if (workspace is not null && outSlot is int slot)
+                {
+                    long[] outShape = LinalgAndConvOps.InferMatMulOutShape(a.Shape, transB && b.Shape.Length == 2 ? [b.Shape[1], b.Shape[0]] : b.Shape);
+                    var dst = workspace.RentOutputTensor(slot, outType, outShape);
+                    QuantizedKernels.QLinearMatMulInto(a, aScale, aZp, b, bScales, bZps, bias, yScale, yZp, outType, transB, dst, preparedWeight);
+                    return dst;
+                }
+                return QuantizedKernels.QLinearMatMul(a, aScale, aZp, b, bScales, bZps, bias, yScale, yZp, outType, transB);
             }
             case GlacierOpType.QLinearConv:
             {
@@ -75,7 +142,6 @@ public static class QuantizedOps
 
                 if (inputs.Count >= 8 && inputs[1]?.ElementCount == 1 && inputs[3] is not null)
                 {
-                    // ONNX QLinearConv(x, x_scale, x_zp, w, w_scale, w_zp, y_scale, y_zp, [B])
                     x = inputs[0]!;
                     xScale = inputs[1]!.AsFloats()[0];
                     xZp = inputs[2]!.AsInt64s()[0];
@@ -128,32 +194,74 @@ public static class QuantizedOps
                     padR = totalW - padL;
                 }
 
+                if (workspace is not null && outSlot is int slot)
+                {
+                    int effKH = dH * (kH - 1) + 1;
+                    int effKW = dW * (kW - 1) + 1;
+                    int outH = (inH + padT + padB - effKH) / sH + 1;
+                    int outW = (inW + padL + padR - effKW) / sW + 1;
+                    var dst = workspace.RentOutputTensor(slot, outType, [x.Shape[0], w.Shape[0], outH, outW]);
+                    QuantizedKernels.QLinearConv2DInto(
+                        x, xScale, xZp, w, wScales, wZps, bias, yScale, yZp, outType,
+                        sH, sW, padT, padL, padB, padR, dH, dW, groups, dst);
+                    return dst;
+                }
+
                 return QuantizedKernels.QLinearConv2D(
                     x, xScale, xZp, w, wScales, wZps, bias, yScale, yZp, outType,
                     sH, sW, padT, padL, padB, padR, dH, dW, groups);
             }
             case GlacierOpType.QLinearAdd:
             {
+                RuntimeTensor a, b;
+                float aScale, bScale, yScale;
+                long aZp, bZp, yZp;
+                GlacierDataType outType;
                 if (inputs.Count >= 8 && inputs[1]?.ElementCount == 1)
                 {
-                    var yZpT = inputs[7]!;
-                    var outType = yZpT.DataType is GlacierDataType.Int8 or GlacierDataType.UInt8 ? yZpT.DataType : inputs[0]!.DataType;
-                    return QuantizedKernels.QLinearAdd(
-                        inputs[0]!, inputs[1]!.AsFloats()[0], inputs[2]!.AsInt64s()[0],
-                        inputs[3]!, inputs[4]!.AsFloats()[0], inputs[5]!.AsInt64s()[0],
-                        inputs[6]!.AsFloats()[0], yZpT.AsInt64s()[0],
-                        outType);
+                    a = inputs[0]!; aScale = inputs[1]!.AsFloats()[0]; aZp = inputs[2]!.AsInt64s()[0];
+                    b = inputs[3]!; bScale = inputs[4]!.AsFloats()[0]; bZp = inputs[5]!.AsInt64s()[0];
+                    yScale = inputs[6]!.AsFloats()[0]; yZp = inputs[7]!.AsInt64s()[0];
+                    outType = inputs[7]!.DataType is GlacierDataType.Int8 or GlacierDataType.UInt8 ? inputs[7]!.DataType : a.DataType;
                 }
-                var a = inputs[0]!;
-                var b = inputs[1]!;
-                return QuantizedKernels.QLinearAdd(
-                    a, GetScale(node, "a_scale", a), GetZp(node, "a_zero_point", a),
-                    b, GetScale(node, "b_scale", b), GetZp(node, "b_zero_point", b),
-                    node.GetFloat("y_scale", 1f), node.GetInt("y_zero_point", 0),
-                    ParseOutDType(node, a.DataType));
+                else
+                {
+                    a = inputs[0]!; b = inputs[1]!;
+                    aScale = GetScale(node, "a_scale", a); aZp = GetZp(node, "a_zero_point", a);
+                    bScale = GetScale(node, "b_scale", b); bZp = GetZp(node, "b_zero_point", b);
+                    yScale = node.GetFloat("y_scale", 1f); yZp = node.GetInt("y_zero_point", 0);
+                    outType = ParseOutDType(node, a.DataType);
+                }
+
+                if (workspace is not null && outSlot is int slot)
+                {
+                    long[] outShape = ElementwiseAndActivationOps.BroadcastShape(a.Shape, b.Shape);
+                    var dst = workspace.RentOutputTensor(slot, outType, outShape);
+                    QuantizedKernels.QLinearAddInto(a, aScale, aZp, b, bScale, bZp, yScale, yZp, outType, dst);
+                    return dst;
+                }
+                return QuantizedKernels.QLinearAdd(a, aScale, aZp, b, bScale, bZp, yScale, yZp, outType);
             }
             case GlacierOpType.QRelu:
             case GlacierOpType.QRelu6:
+            {
+                var x = inputs[0]!;
+                float inS = GetScale(node, "scale", x);
+                long inZp = GetZp(node, "zero_point", x);
+                float outS = node.Attributes.ContainsKey("y_scale") ? node.GetFloat("y_scale", inS) : inS;
+                long outZp = node.Attributes.ContainsKey("y_zero_point") ? node.GetInt("y_zero_point", inZp) : inZp;
+                var outType = ParseOutDType(node, x.DataType);
+                float clampMax = node.OpType == GlacierOpType.QRelu6 ? 6f : float.PositiveInfinity;
+                if (workspace is not null && outSlot is int slot)
+                {
+                    var dst = workspace.RentOutputTensor(slot, outType, x.Shape);
+                    QuantizedKernels.QReluInto(x, inS, inZp, outS, outZp, outType, clampMax, dst);
+                    return dst;
+                }
+                return QuantizedKernels.QUnaryActivation(
+                    x, inS, inZp, outS, outZp, outType,
+                    node.OpType == GlacierOpType.QRelu6 ? static v => Math.Clamp(v, 0f, 6f) : static v => v > 0f ? v : 0f);
+            }
             case GlacierOpType.QLeakyRelu:
             case GlacierOpType.QSigmoid:
             case GlacierOpType.QTanh:
@@ -167,8 +275,6 @@ public static class QuantizedOps
                 var outType = ParseOutDType(node, x.DataType);
                 Func<float, float> fn = node.OpType switch
                 {
-                    GlacierOpType.QRelu => static v => v > 0f ? v : 0f,
-                    GlacierOpType.QRelu6 => static v => Math.Clamp(v, 0f, 6f),
                     GlacierOpType.QLeakyRelu => v => v >= 0f ? v : v * alpha,
                     GlacierOpType.QSigmoid => static v => 1f / (1f + MathF.Exp(-v)),
                     GlacierOpType.QTanh => MathF.Tanh,
@@ -208,6 +314,14 @@ public static class QuantizedOps
                     ? yz.DataType
                     : ParseOutDType(node, x.DataType);
                 bool channelsLast = node.GetInt("channels_last", 0) != 0;
+                if (workspace is not null && outSlot is int slot)
+                {
+                    int n = (int)x.Shape[0];
+                    long[] outShape = channelsLast ? [n, 1, 1, (int)x.Shape[3]] : [n, (int)x.Shape[1], 1, 1];
+                    var dst = workspace.RentOutputTensor(slot, outType, outShape);
+                    QuantizedKernels.QLinearGlobalAveragePoolInto(x, xScale, xZp, yScale, yZp, outType, channelsLast, dst);
+                    return dst;
+                }
                 return QuantizedKernels.QLinearGlobalAveragePool(x, xScale, xZp, yScale, yZp, outType, channelsLast);
             }
             default:
@@ -223,10 +337,28 @@ public static class QuantizedOps
 
     private static GlacierDataType ParseOutDType(GlacierNode node, GlacierDataType? fallback)
     {
+        if (node.Attributes.TryGetValue("output_dtype", out var odAttr))
+        {
+            return (int)odAttr.IntValue switch
+            {
+                2 => GlacierDataType.UInt8,
+                3 => GlacierDataType.Int8,
+                21 => GlacierDataType.UInt4,
+                22 => GlacierDataType.Int4,
+                _ => ParseOutDTypeLegacy(node, fallback)
+            };
+        }
+        return ParseOutDTypeLegacy(node, fallback);
+    }
+
+    private static GlacierDataType ParseOutDTypeLegacy(GlacierNode node, GlacierDataType? fallback)
+    {
         if (node.Attributes.TryGetValue("out_dtype", out var attr) && Enum.TryParse<GlacierDataType>(attr.StringValue, true, out var parsed))
         {
             return parsed;
         }
-        return fallback is GlacierDataType.Int8 or GlacierDataType.UInt8 ? fallback.Value : GlacierDataType.Int8;
+        return fallback is GlacierDataType.Int8 or GlacierDataType.UInt8 or GlacierDataType.Int4 or GlacierDataType.UInt4
+            ? fallback.Value
+            : GlacierDataType.Int8;
     }
 }

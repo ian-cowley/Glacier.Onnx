@@ -20,17 +20,48 @@ public enum GlacierDataType
     Int64 = 11,
     UInt64 = 12,
     Bool = 13,
-    String = 14
+    String = 14,
+    Int4 = 15,
+    UInt4 = 16,
+    Float8E4M3FN = 17,
+    Float8E4M3FNUZ = 18,
+    Float8E5M2 = 19,
+    Float8E5M2FNUZ = 20
 }
 
 public static class GlacierDataTypeExtensions
 {
+    public static int BitWidth(this GlacierDataType dt) => dt switch
+    {
+        GlacierDataType.Int4 or GlacierDataType.UInt4 => 4,
+        GlacierDataType.Int8 or GlacierDataType.UInt8 or GlacierDataType.Bool
+            or GlacierDataType.Float8E4M3FN or GlacierDataType.Float8E4M3FNUZ
+            or GlacierDataType.Float8E5M2 or GlacierDataType.Float8E5M2FNUZ => 8,
+        GlacierDataType.Float16 or GlacierDataType.BFloat16 or GlacierDataType.Int16 or GlacierDataType.UInt16 => 16,
+        GlacierDataType.Float32 or GlacierDataType.Int32 or GlacierDataType.UInt32 => 32,
+        GlacierDataType.Float64 or GlacierDataType.Int64 or GlacierDataType.UInt64 => 64,
+        _ => 32
+    };
+
+    public static long ComputeStorageBytes(this GlacierDataType dt, long elementCount)
+    {
+        if (elementCount <= 0) return 0;
+        if (dt is GlacierDataType.Int4 or GlacierDataType.UInt4)
+        {
+            return (elementCount + 1) / 2;
+        }
+        return elementCount * dt.ElementSizeBytes();
+    }
+
     public static int ElementSizeBytes(this GlacierDataType dt) => dt switch
     {
         GlacierDataType.Float32 or GlacierDataType.Int32 or GlacierDataType.UInt32 => 4,
         GlacierDataType.Float64 or GlacierDataType.Int64 or GlacierDataType.UInt64 => 8,
         GlacierDataType.Float16 or GlacierDataType.BFloat16 or GlacierDataType.Int16 or GlacierDataType.UInt16 => 2,
-        GlacierDataType.Int8 or GlacierDataType.UInt8 or GlacierDataType.Bool => 1,
+        GlacierDataType.Int8 or GlacierDataType.UInt8 or GlacierDataType.Bool
+            or GlacierDataType.Float8E4M3FN or GlacierDataType.Float8E4M3FNUZ
+            or GlacierDataType.Float8E5M2 or GlacierDataType.Float8E5M2FNUZ
+            or GlacierDataType.Int4 or GlacierDataType.UInt4 => 1,
         _ => 4
     };
 
@@ -49,6 +80,12 @@ public static class GlacierDataTypeExtensions
         GlacierDataType.Int64 => "I64",
         GlacierDataType.UInt64 => "U64",
         GlacierDataType.Bool => "BOOL",
+        GlacierDataType.Int4 => "I4",
+        GlacierDataType.UInt4 => "U4",
+        GlacierDataType.Float8E4M3FN => "F8_E4M3",
+        GlacierDataType.Float8E4M3FNUZ => "F8_E4M3FNUZ",
+        GlacierDataType.Float8E5M2 => "F8_E5M2",
+        GlacierDataType.Float8E5M2FNUZ => "F8_E5M2FNUZ",
         _ => "F32"
     };
 
@@ -67,6 +104,12 @@ public static class GlacierDataTypeExtensions
         "I64" => GlacierDataType.Int64,
         "U64" => GlacierDataType.UInt64,
         "BOOL" => GlacierDataType.Bool,
+        "I4" => GlacierDataType.Int4,
+        "U4" => GlacierDataType.UInt4,
+        "F8_E4M3" => GlacierDataType.Float8E4M3FN,
+        "F8_E4M3FNUZ" => GlacierDataType.Float8E4M3FNUZ,
+        "F8_E5M2" => GlacierDataType.Float8E5M2,
+        "F8_E5M2FNUZ" => GlacierDataType.Float8E5M2FNUZ,
         _ => GlacierDataType.Unknown
     };
 
@@ -86,6 +129,12 @@ public static class GlacierDataTypeExtensions
         OnnxDataType.Uint64 => GlacierDataType.UInt64,
         OnnxDataType.Bool => GlacierDataType.Bool,
         OnnxDataType.String => GlacierDataType.String,
+        OnnxDataType.Int4 => GlacierDataType.Int4,
+        OnnxDataType.Uint4 => GlacierDataType.UInt4,
+        OnnxDataType.Float8E4M3FN => GlacierDataType.Float8E4M3FN,
+        OnnxDataType.Float8E4M3FNUZ => GlacierDataType.Float8E4M3FNUZ,
+        OnnxDataType.Float8E5M2 => GlacierDataType.Float8E5M2,
+        OnnxDataType.Float8E5M2FNUZ => GlacierDataType.Float8E5M2FNUZ,
         _ => GlacierDataType.Unknown
     };
 
@@ -105,6 +154,12 @@ public static class GlacierDataTypeExtensions
         GlacierDataType.UInt64 => OnnxDataType.Uint64,
         GlacierDataType.Bool => OnnxDataType.Bool,
         GlacierDataType.String => OnnxDataType.String,
+        GlacierDataType.Int4 => OnnxDataType.Int4,
+        GlacierDataType.UInt4 => OnnxDataType.Uint4,
+        GlacierDataType.Float8E4M3FN => OnnxDataType.Float8E4M3FN,
+        GlacierDataType.Float8E4M3FNUZ => OnnxDataType.Float8E4M3FNUZ,
+        GlacierDataType.Float8E5M2 => OnnxDataType.Float8E5M2,
+        GlacierDataType.Float8E5M2FNUZ => OnnxDataType.Float8E5M2FNUZ,
         _ => OnnxDataType.Undefined
     };
 
@@ -123,6 +178,7 @@ public static class GlacierDataTypeExtensions
         TfLiteTensorType.UInt64 => GlacierDataType.UInt64,
         TfLiteTensorType.Bool => GlacierDataType.Bool,
         TfLiteTensorType.String => GlacierDataType.String,
+        TfLiteTensorType.Int4 => GlacierDataType.Int4,
         _ => GlacierDataType.Unknown
     };
 

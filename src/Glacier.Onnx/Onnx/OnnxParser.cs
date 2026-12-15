@@ -56,12 +56,38 @@ public static class OnnxParser
                     var (k, v) = ParseStringStringEntry(reader.ReadBytesSpan());
                     model.MetadataProps[k] = v;
                     break;
+                case 20:
+                    model.Functions.Add(ParseFunction(reader.ReadBytesSpan()));
+                    break;
                 default:
                     reader.SkipField(wireType);
                     break;
             }
         }
         return model;
+    }
+
+    private static OnnxFunction ParseFunction(ReadOnlySpan<byte> data)
+    {
+        var reader = new ProtobufReader(data);
+        var fn = new OnnxFunction();
+        while (reader.TryReadTag(out int field, out ProtobufWireType wireType))
+        {
+            switch (field)
+            {
+                case 1: fn.Name = reader.ReadString(); break;
+                case 4: fn.Inputs.Add(reader.ReadString()); break;
+                case 5: fn.Outputs.Add(reader.ReadString()); break;
+                case 6: fn.Attributes.Add(reader.ReadString()); break;
+                case 7: fn.Nodes.Add(ParseNode(reader.ReadBytesSpan())); break;
+                case 8: fn.DocString = reader.ReadString(); break;
+                case 9: fn.OpsetImports.Add(ParseOpsetId(reader.ReadBytesSpan())); break;
+                case 10: fn.Domain = reader.ReadString(); break;
+                case 12: fn.SinceVersion = reader.ReadInt64(); break;
+                default: reader.SkipField(wireType); break;
+            }
+        }
+        return fn;
     }
 
     private static OnnxOperatorSetId ParseOpsetId(ReadOnlySpan<byte> data)

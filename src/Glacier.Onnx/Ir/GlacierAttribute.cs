@@ -8,7 +8,8 @@ public enum GlacierAttributeKind
     Ints,
     Floats,
     Strings,
-    Tensor
+    Tensor,
+    Graph
 }
 
 public sealed class GlacierAttribute
@@ -21,6 +22,7 @@ public sealed class GlacierAttribute
     public float[] FloatsValue { get; init; } = [];
     public string[] StringsValue { get; init; } = [];
     public GlacierTensor? TensorValue { get; init; }
+    public GlacierGraph? GraphValue { get; init; }
 
     public static GlacierAttribute Int(long v) => new() { Kind = GlacierAttributeKind.Int, IntValue = v };
     public static GlacierAttribute Float(float v) => new() { Kind = GlacierAttributeKind.Float, FloatValue = v };
@@ -29,4 +31,5 @@ public sealed class GlacierAttribute
     public static GlacierAttribute Floats(params float[] v) => new() { Kind = GlacierAttributeKind.Floats, FloatsValue = [.. v] };
     public static GlacierAttribute Strings(params string[] v) => new() { Kind = GlacierAttributeKind.Strings, StringsValue = [.. v] };
     public static GlacierAttribute Tensor(GlacierTensor t) => new() { Kind = GlacierAttributeKind.Tensor, TensorValue = t };
+    public static GlacierAttribute Graph(GlacierGraph g) => new() { Kind = GlacierAttributeKind.Graph, GraphValue = g };
 }

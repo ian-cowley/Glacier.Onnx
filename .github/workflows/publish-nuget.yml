@@ -58,12 +58,14 @@ jobs:
       - name: Restore dependencies
         run: |
           dotnet restore src/Glacier.Onnx/Glacier.Onnx.csproj
+          dotnet restore src/Glacier.Onnx.Gpu/Glacier.Onnx.Gpu.csproj
           dotnet restore src/Glacier.Onnx.Cli/Glacier.Onnx.Cli.csproj
           dotnet restore tests/Glacier.Onnx.Tests/Glacier.Onnx.Tests.csproj
 
       - name: Build
         run: |
           dotnet build src/Glacier.Onnx/Glacier.Onnx.csproj --configuration Release --no-restore
+          dotnet build src/Glacier.Onnx.Gpu/Glacier.Onnx.Gpu.csproj --configuration Release --no-restore
           dotnet build src/Glacier.Onnx.Cli/Glacier.Onnx.Cli.csproj --configuration Release --no-restore
           dotnet build tests/Glacier.Onnx.Tests/Glacier.Onnx.Tests.csproj --configuration Release --no-restore
 
@@ -71,7 +73,9 @@ jobs:
         run: dotnet test tests/Glacier.Onnx.Tests/Glacier.Onnx.Tests.csproj --configuration Release --no-build --blame-hang --blame-hang-dump-type none --blame-hang-timeout 60s --logger "console;verbosity=minimal"
 
       - name: Pack Glacier.Onnx
-        run: dotnet pack src/Glacier.Onnx/Glacier.Onnx.csproj --configuration Release --no-build -o packages
+        run: |
+          dotnet pack src/Glacier.Onnx/Glacier.Onnx.csproj --configuration Release --no-build -o packages
+          dotnet pack src/Glacier.Onnx.Gpu/Glacier.Onnx.Gpu.csproj --configuration Release --no-build -o packages
 
       - name: Publish to GitHub Packages
         if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))

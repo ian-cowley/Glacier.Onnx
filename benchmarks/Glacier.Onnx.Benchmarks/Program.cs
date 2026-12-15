@@ -5,6 +5,7 @@ using BenchmarkDotNet.Running;
 using Glacier.Onnx.Ir;
 using Glacier.Onnx.Onnx;
 using Glacier.Onnx.Runtime;
+using Glacier.Onnx.Runtime.Operators;
 using Glacier.Onnx.TfLite;
 
 var config = ManualConfig.Create(DefaultConfig.Instance)
@@ -32,6 +33,20 @@ public class OnnxRuntimeBenchmarks
     private float[] _fa = [];
     private float[] _fb = [];
     private float[] _fc = [];
+    private ExecutionWorkspace _mlpWs = null!;
+    private ExecutionWorkspace _convWs = null!;
+    private float[] _mlpInArr = [];
+    private float[] _mlpOutArr = new float[10];
+    private float[] _convInArr = [];
+    private float[] _convOutArr = new float[10];
+    private GraphSession _nbitsSession = null!;
+    private ExecutionWorkspace _nbitsWs = null!;
+    private float[] _nbitsInArr = [];
+    private float[] _nbitsOutArr = new float[512];
+    private GraphSession _gqaSession = null!;
+    private ExecutionWorkspace _gqaWs = null!;
+    private NamedTensorView[] _gqaInViews = [];
+    private NamedTensorView[] _gqaOutViews = [];
 
     [GlobalSetup]
     public void Setup()
@@ -154,6 +169,55 @@ public class OnnxRuntimeBenchmarks
         {
             ["x"] = RuntimeTensor.FromFloats(RandomFloats(rng, 8 * 16 * 16), 1, 8, 16, 16)
         };
+
+        // 5. Zero-Alloc Workspace paths + INT4 MatMulNBits + GQA Attention
+        _mlpWs = _mlpSession.CreateWorkspace();
+        _convWs = _convSession.CreateWorkspace();
+        _mlpInArr = RandomFloats(rng, 64);
+        _convInArr = RandomFloats(rng, 3 * 16 * 16);
+
+        _nbitsInArr = RandomFloats(rng, 512);
+        byte[] nbPacked = new byte[512 * 16 * 16];
+        rng.NextBytes(nbPacked);
+        var nbG = new GlacierGraph { Name = "bench_nbits" };
+        nbG.Inputs.Add(new GlacierValueInfo { Name = "a", DataType = GlacierDataType.Float32, Shape = [1, 512] });
+        nbG.Initializers["b"] = new GlacierTensor { Name = "b", DataType = GlacierDataType.UInt8, Shape = [512, 16, 16], RawData = nbPacked };
+        nbG.Initializers["s"] = GlacierTensor.FromFloats("s", Enumerable.Repeat(0.02f, 512 * 16).ToArray(), 512, 16);
+        nbG.Nodes.Add(MakeNode("nbits", GlacierOpType.MatMulNBits, ["a", "b", "s"], ["y"], n =>
+        {
+            n.Attributes["K"] = GlacierAttribute.Int(512);
+            n.Attributes["N"] = GlacierAttribute.Int(512);
+            n.Attributes["bits"] = GlacierAttribute.Int(4);
+            n.Attributes["block_size"] = GlacierAttribute.Int(32);
+        }));
+        nbG.Outputs.Add(new GlacierValueInfo { Name = "y", DataType = GlacierDataType.Float32, Shape = [1, 512] });
+        _nbitsSession = GraphSession.Compile(nbG);
+        _nbitsWs = _nbitsSession.CreateWorkspace();
+
+        var gqaG = new GlacierGraph { Name = "bench_gqa" };
+        gqaG.Inputs.Add(new GlacierValueInfo { Name = "q", DataType = GlacierDataType.Float32, Shape = [1, 8, 64, 64] });
+        gqaG.Inputs.Add(new GlacierValueInfo { Name = "k", DataType = GlacierDataType.Float32, Shape = [1, 2, 64, 64] });
+        gqaG.Inputs.Add(new GlacierValueInfo { Name = "v", DataType = GlacierDataType.Float32, Shape = [1, 2, 64, 64] });
+        gqaG.Nodes.Add(MakeNode("gqa", GlacierOpType.GroupQueryAttention, ["q", "k", "v"], ["o"], n =>
+        {
+            n.Attributes["q_num_heads"] = GlacierAttribute.Int(8);
+            n.Attributes["kv_num_heads"] = GlacierAttribute.Int(2);
+            n.Attributes["is_causal"] = GlacierAttribute.Int(1);
+        }));
+        gqaG.Outputs.Add(new GlacierValueInfo { Name = "o", DataType = GlacierDataType.Float32, Shape = [1, 8, 64, 64] });
+        _gqaSession = GraphSession.Compile(gqaG);
+        _gqaWs = _gqaSession.CreateWorkspace();
+        float[] qArr = RandomFloats(rng, 8 * 64 * 64);
+        float[] kArr = RandomFloats(rng, 2 * 64 * 64);
+        float[] vArr = RandomFloats(rng, 2 * 64 * 64);
+        float[] oArr = new float[8 * 64 * 64];
+        _gqaInViews =
+        [
+            new NamedTensorView("q", RuntimeTensorView.FromFloats(qArr, new long[] { 1, 8, 64, 64 })),
+            new NamedTensorView("k", RuntimeTensorView.FromFloats(kArr, new long[] { 1, 2, 64, 64 })),
+            new NamedTensorView("v", RuntimeTensorView.FromFloats(vArr, new long[] { 1, 2, 64, 64 }))
+        ];
+        _gqaOutViews = [new NamedTensorView("o", RuntimeTensorView.FromFloats(oArr, new long[] { 1, 8, 64, 64 }))];
     }
 
     [Benchmark(Description = "ONNX Parse + Compile + Exec (3-layer MLP)")]
@@ -187,6 +251,22 @@ public class OnnxRuntimeBenchmarks
     [Benchmark(Description = "TFLite INT8 Per-Channel QLinearConv2D (1x16x16x8)")]
     public Dictionary<string, RuntimeTensor> TfLiteInt8QLinearConv2D()
         => _tfliteQuantConvSession.Run(_tfliteQuantInput);
+
+    [Benchmark(Description = "Zero-Alloc Workspace MLP (64-128-64-10)")]
+    public void ZeroAllocWorkspaceMlp()
+        => _mlpSession.Run(_mlpInArr.AsSpan(), _mlpOutArr.AsSpan(), _mlpWs);
+
+    [Benchmark(Description = "Zero-Alloc Workspace Conv2D+BN+Relu+GAP+FC")]
+    public void ZeroAllocWorkspaceConv2DPipeline()
+        => _convSession.Run(_convInArr.AsSpan(), _convOutArr.AsSpan(), _convWs);
+
+    [Benchmark(Description = "MatMulNBits INT4 Blockwise (1x512x512, bs=32)")]
+    public void MatMulNBitsInt4Gemv()
+        => _nbitsSession.Run(_nbitsInArr.AsSpan(), _nbitsOutArr.AsSpan(), _nbitsWs);
+
+    [Benchmark(Description = "GQA Attention Tiled Online-Softmax (1x8x2x64x64)")]
+    public void GqaAttentionTiled()
+        => _gqaSession.Run(_gqaInViews, _gqaOutViews, _gqaWs);
 
     private static float[] RandomFloats(Random rng, int count)
     {

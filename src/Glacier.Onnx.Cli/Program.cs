@@ -22,7 +22,7 @@ public static class Program
 
         if (args[0] is "-v" or "--version" or "version")
         {
-            stdout.WriteLine("glacier-convert 1.0.0 (Glacier.Onnx Native AOT)");
+            stdout.WriteLine("glacier-convert 2.0.0 (Glacier.Onnx Native AOT)");
             return 0;
         }
 

@@ -15,6 +15,20 @@ public sealed class OnnxModel
     public string DocString { get; set; } = string.Empty;
     public OnnxGraph Graph { get; set; } = new();
     public Dictionary<string, string> MetadataProps { get; } = new(StringComparer.Ordinal);
+    public List<OnnxFunction> Functions { get; } = [];
+}
+
+public sealed class OnnxFunction
+{
+    public string Name { get; set; } = string.Empty;
+    public string Domain { get; set; } = string.Empty;
+    public long SinceVersion { get; set; }
+    public string DocString { get; set; } = string.Empty;
+    public List<string> Inputs { get; } = [];
+    public List<string> Outputs { get; } = [];
+    public List<string> Attributes { get; } = [];
+    public List<OnnxNode> Nodes { get; } = [];
+    public List<OnnxOperatorSetId> OpsetImports { get; } = [];
 }
 
 public sealed class OnnxOperatorSetId

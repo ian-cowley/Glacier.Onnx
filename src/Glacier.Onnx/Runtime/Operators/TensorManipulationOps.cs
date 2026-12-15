@@ -436,6 +436,12 @@ public static class TensorManipulationOps
             case GlacierDataType.Float32:
                 floats.CopyTo(outT.FloatData.AsSpan());
                 break;
+            case GlacierDataType.Float16:
+                for (int i = 0; i < floats.Length; i++) outT.HalfData[i] = (Half)floats[i];
+                break;
+            case GlacierDataType.BFloat16:
+                for (int i = 0; i < floats.Length; i++) outT.UShortData[i] = TransformerOps.FloatToBFloat16Bits(floats[i]);
+                break;
             case GlacierDataType.Float64:
                 for (int i = 0; i < floats.Length; i++) outT.DoubleData[i] = floats[i];
                 break;
@@ -596,7 +602,7 @@ public static class TensorManipulationOps
         return outT;
     }
 
-    private static long[] ComputeStrides(long[] shape)
+    internal static long[] ComputeStrides(long[] shape)
     {
         long[] s = new long[shape.Length];
         long acc = 1;
@@ -613,6 +619,8 @@ public static class TensorManipulationOps
         switch (dst.DataType)
         {
             case GlacierDataType.Float32: dst.FloatData[dstIdx] = src.FloatData[srcIdx]; break;
+            case GlacierDataType.Float16: dst.HalfData[dstIdx] = src.HalfData[srcIdx]; break;
+            case GlacierDataType.BFloat16: dst.UShortData[dstIdx] = src.UShortData[srcIdx]; break;
             case GlacierDataType.Float64: dst.DoubleData[dstIdx] = src.DoubleData[srcIdx]; break;
             case GlacierDataType.Int64: dst.Int64Data[dstIdx] = src.Int64Data[srcIdx]; break;
             case GlacierDataType.Int32: dst.Int32Data[dstIdx] = src.Int32Data[srcIdx]; break;
@@ -627,6 +635,8 @@ public static class TensorManipulationOps
         switch (dst.DataType)
         {
             case GlacierDataType.Float32: src.FloatData.AsSpan(srcOff, count).CopyTo(dst.FloatData.AsSpan(dstOff, count)); break;
+            case GlacierDataType.Float16: src.HalfData.AsSpan(srcOff, count).CopyTo(dst.HalfData.AsSpan(dstOff, count)); break;
+            case GlacierDataType.BFloat16: src.UShortData.AsSpan(srcOff, count).CopyTo(dst.UShortData.AsSpan(dstOff, count)); break;
             case GlacierDataType.Float64: src.DoubleData.AsSpan(srcOff, count).CopyTo(dst.DoubleData.AsSpan(dstOff, count)); break;
             case GlacierDataType.Int64: src.Int64Data.AsSpan(srcOff, count).CopyTo(dst.Int64Data.AsSpan(dstOff, count)); break;
             case GlacierDataType.Int32: src.Int32Data.AsSpan(srcOff, count).CopyTo(dst.Int32Data.AsSpan(dstOff, count)); break;
@@ -634,5 +644,126 @@ public static class TensorManipulationOps
             case GlacierDataType.UInt8:
             case GlacierDataType.Bool: src.ByteData.AsSpan(srcOff, count).CopyTo(dst.ByteData.AsSpan(dstOff, count)); break;
         }
+    }
+
+    internal static bool TryExecuteShapeOpInto(
+        GlacierNode node,
+        RuntimeTensor?[] inputs,
+        ExecutionWorkspace workspace,
+        int outSlot,
+        out RuntimeTensor? result)
+    {
+        result = null;
+        if (outSlot < 0) return false;
+
+        switch (node.OpType)
+        {
+            case GlacierOpType.Reshape:
+            {
+                var x = inputs[0]!;
+                var sTensor = inputs[1]!;
+                int rank = checked((int)sTensor.ElementCount);
+                Span<long> target = rank <= 16 ? stackalloc long[rank] : new long[rank];
+                Span<long> resolved = rank <= 16 ? stackalloc long[rank] : new long[rank];
+                if (sTensor.DataType == GlacierDataType.Int64)
+                {
+                    sTensor.Int64Span.Slice(0, rank).CopyTo(target);
+                }
+                else
+                {
+                    long[] arr = sTensor.AsInt64s();
+                    arr.AsSpan(0, rank).CopyTo(target);
+                }
+                long total = x.ElementCount;
+                int inferIdx = -1;
+                long known = 1;
+                for (int i = 0; i < rank; i++)
+                {
+                    long d = target[i];
+                    if (d == 0 && i < x.Shape.Length) d = x.Shape[i];
+                    if (d == -1) { inferIdx = i; resolved[i] = 1; }
+                    else { resolved[i] = d; known *= d; }
+                }
+                if (inferIdx >= 0) resolved[inferIdx] = total / known;
+
+                var dst = workspace.RentOutputTensor(outSlot, x.DataType, resolved);
+                CopySlice(x, 0, dst, 0, checked((int)total));
+                dst.QuantScales = x.QuantScales;
+                dst.QuantZeroPoints = x.QuantZeroPoints;
+                dst.QuantizedAxis = x.QuantizedAxis;
+                result = dst;
+                return true;
+            }
+            case GlacierOpType.Flatten:
+            {
+                var x = inputs[0]!;
+                int rank = x.Shape.Length;
+                int ax = (int)node.GetInt("axis", 1);
+                if (ax < 0) ax += rank;
+                long d0 = 1, d1 = 1;
+                for (int i = 0; i < ax; i++) d0 *= x.Shape[i];
+                for (int i = ax; i < rank; i++) d1 *= x.Shape[i];
+                Span<long> outShape = [d0, d1];
+                var dst = workspace.RentOutputTensor(outSlot, x.DataType, outShape);
+                CopySlice(x, 0, dst, 0, checked((int)x.ElementCount));
+                dst.QuantScales = x.QuantScales;
+                dst.QuantZeroPoints = x.QuantZeroPoints;
+                dst.QuantizedAxis = x.QuantizedAxis;
+                result = dst;
+                return true;
+            }
+            case GlacierOpType.Squeeze:
+            {
+                var x = inputs[0]!;
+                long[]? axes = inputs.Length > 1 && inputs[1] is not null ? inputs[1]!.AsInt64s()
+                    : (node.Attributes.ContainsKey("axes") ? node.GetInts("axes") : null);
+                Span<long> outShapeBuf = stackalloc long[Math.Max(1, x.Shape.Length)];
+                int outLen = 0;
+                for (int i = 0; i < x.Shape.Length; i++)
+                {
+                    bool drop = x.Shape[i] == 1 && (axes is null || axes.Length == 0 || ContainsAxis(axes, i, x.Shape.Length));
+                    if (!drop) outShapeBuf[outLen++] = x.Shape[i];
+                }
+                var dst = workspace.RentOutputTensor(outSlot, x.DataType, outShapeBuf[..outLen]);
+                CopySlice(x, 0, dst, 0, checked((int)x.ElementCount));
+                dst.QuantScales = x.QuantScales;
+                dst.QuantZeroPoints = x.QuantZeroPoints;
+                dst.QuantizedAxis = x.QuantizedAxis;
+                result = dst;
+                return true;
+            }
+            case GlacierOpType.Unsqueeze:
+            {
+                var x = inputs[0]!;
+                long[] axes = inputs.Length > 1 && inputs[1] is not null ? inputs[1]!.AsInt64s() : node.GetInts("axes");
+                int outRank = x.Shape.Length + axes.Length;
+                Span<long> outShapeBuf = outRank <= 16 ? stackalloc long[outRank] : new long[outRank];
+                int srcIdx = 0;
+                for (int i = 0; i < outRank; i++)
+                {
+                    outShapeBuf[i] = ContainsAxis(axes, i, outRank) ? 1 : x.Shape[srcIdx++];
+                }
+                var dst = workspace.RentOutputTensor(outSlot, x.DataType, outShapeBuf);
+                CopySlice(x, 0, dst, 0, checked((int)x.ElementCount));
+                dst.QuantScales = x.QuantScales;
+                dst.QuantZeroPoints = x.QuantZeroPoints;
+                dst.QuantizedAxis = x.QuantizedAxis;
+                result = dst;
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
+
+    private static bool ContainsAxis(long[] axes, int target, int rank)
+    {
+        for (int i = 0; i < axes.Length; i++)
+        {
+            long a = axes[i];
+            if (a < 0) a += rank;
+            if (a == target) return true;
+        }
+        return false;
     }
 }
