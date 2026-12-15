@@ -15,14 +15,16 @@ public static class ModelConverter
 {
     public static GlacierGraph LoadAuto(string path)
     {
-        string ext = Path.GetExtension(path).ToLowerInvariant();
+        string fullPath = Path.GetFullPath(path);
+        string ext = Path.GetExtension(fullPath).ToLowerInvariant();
+        string? dir = Path.GetDirectoryName(fullPath);
         return ext switch
         {
-            ".onnx" => FromOnnx(OnnxParser.ParseFile(path)),
-            ".tflite" => FromTfLite(TfLiteParser.ParseFile(path)),
-            ".pb" => FromTensorFlow(TfGraphDefParser.ParseAuto(File.ReadAllBytes(path))),
-            ".keras" => KerasModelLoader.LoadFile(path),
-            ".json" => LoadGlacierPackage(path),
+            ".onnx" => FromOnnx(OnnxParser.ParseFile(fullPath), dir),
+            ".tflite" => FromTfLite(TfLiteParser.ParseFile(fullPath)),
+            ".pb" => FromTensorFlow(TfGraphDefParser.ParseAuto(File.ReadAllBytes(fullPath))),
+            ".keras" => KerasModelLoader.LoadFile(fullPath),
+            ".json" => LoadGlacierPackage(fullPath),
             _ => throw new NotSupportedException($"Unsupported model extension: {ext}")
         };
     }
@@ -41,11 +43,25 @@ public static class ModelConverter
         }
         string stPath = Path.Combine(dir, baseName + ".safetensors");
         Dictionary<string, GlacierTensor>? weights = null;
+        MemoryMappedTensorStore? mappedStore = null;
         if (File.Exists(stPath))
         {
-            (weights, _) = SafetensorsFile.ReadFile(stPath);
+            var fi = new FileInfo(stPath);
+            if (fi.Length > 64 * 1024 * 1024)
+            {
+                (weights, _, mappedStore) = SafetensorsFile.ReadMappedFile(stPath);
+            }
+            else
+            {
+                (weights, _) = SafetensorsFile.ReadFile(stPath);
+            }
         }
-        return GlacierGraphManifest.ReadJson(File.ReadAllBytes(manifestJsonPath), weights);
+        var graph = GlacierGraphManifest.ReadJson(File.ReadAllBytes(manifestJsonPath), weights);
+        if (mappedStore is not null)
+        {
+            graph.RegisterOwnedStore(mappedStore);
+        }
+        return graph;
     }
 
     public static (string SafetensorsPath, string ManifestPath) ExportSafetensorsPackage(GlacierGraph graph, string outputPrefix)
@@ -80,7 +96,7 @@ public static class ModelConverter
         return (stPath, jsonPath);
     }
 
-    public static GlacierGraph FromOnnx(OnnxModel model)
+    public static GlacierGraph FromOnnx(OnnxModel model, string? modelDirectory = null)
     {
         var g = new GlacierGraph
         {
@@ -96,15 +112,65 @@ public static class ModelConverter
             g.Metadata[kvp.Key] = kvp.Value;
         }
 
+        Dictionary<string, MemoryMappedTensorStore>? extStores = null;
         foreach (var init in model.Graph.Initializers)
         {
-            g.Initializers[init.Name] = new GlacierTensor
+            var gt = new GlacierTensor
             {
                 Name = init.Name,
                 DataType = GlacierDataTypeExtensions.FromOnnx(init.DataType),
-                Shape = [.. init.Dims],
-                RawData = init.ToRawBytes()
+                Shape = [.. init.Dims]
             };
+
+            if (init.DataLocation == OnnxDataLocation.External && init.ExternalData.TryGetValue("location", out string? loc) && !string.IsNullOrEmpty(loc))
+            {
+                if (string.IsNullOrEmpty(modelDirectory))
+                {
+                    throw new InvalidDataException($"Initializer '{init.Name}' uses External data ('{loc}') but no modelDirectory was provided.");
+                }
+                string fullExtPath = MemoryMappedTensorStore.ResolveConfinedPath(modelDirectory, loc);
+                extStores ??= new Dictionary<string, MemoryMappedTensorStore>(StringComparer.OrdinalIgnoreCase);
+                if (!extStores.TryGetValue(fullExtPath, out var store))
+                {
+                    store = new MemoryMappedTensorStore(fullExtPath);
+                    extStores[fullExtPath] = store;
+                    g.RegisterOwnedStore(store);
+                }
+                long offset = init.ExternalData.TryGetValue("offset", out string? offStr) && long.TryParse(offStr, out long parsedOff) ? parsedOff : 0L;
+                long expectedBytes = gt.DataType.ComputeStorageBytes(gt.ElementCount);
+                long length = init.ExternalData.TryGetValue("length", out string? lenStr) && long.TryParse(lenStr, out long parsedLen)
+                    ? parsedLen
+                    : (expectedBytes > 0 ? expectedBytes : store.Length - offset);
+                gt.SetMappedBacking(store, offset, length);
+            }
+            else
+            {
+                gt.RawData = init.ToRawBytes();
+            }
+
+            g.Initializers[init.Name] = gt;
+        }
+
+        foreach (var fn in model.Functions)
+        {
+            var gf = new GlacierFunction
+            {
+                Name = fn.Name,
+                Domain = fn.Domain
+            };
+            gf.Inputs.AddRange(fn.Inputs);
+            gf.Outputs.AddRange(fn.Outputs);
+            gf.Attributes.AddRange(fn.Attributes);
+            foreach (var fnode in fn.Nodes)
+            {
+                gf.Nodes.Add(ConvertOnnxNode(fnode, gf.Nodes.Count, g.Initializers));
+            }
+            string fnKey = string.IsNullOrEmpty(fn.Domain) ? fn.Name : $"{fn.Domain}::{fn.Name}";
+            g.Functions[fnKey] = gf;
+            if (!g.Functions.ContainsKey(fn.Name))
+            {
+                g.Functions[fn.Name] = gf;
+            }
         }
 
         foreach (var vi in model.Graph.Inputs)
@@ -119,31 +185,36 @@ public static class ModelConverter
 
         foreach (var node in model.Graph.Nodes)
         {
-            var gn = new GlacierNode
-            {
-                Name = string.IsNullOrEmpty(node.Name) ? $"{node.OpType}_{g.Nodes.Count}" : node.Name,
-                OpType = MapOnnxOp(node.OpType),
-                CustomOpName = MapOnnxOp(node.OpType) == GlacierOpType.Custom ? node.OpType : string.Empty
-            };
-            gn.Inputs.AddRange(node.Inputs);
-            gn.Outputs.AddRange(node.Outputs);
-            foreach (var attr in node.Attributes)
-            {
-                gn.Attributes[attr.Name] = ConvertOnnxAttr(attr);
-            }
-            if (node.OpType == "Conv" && gn.GetInt("group", 1) > 1)
-            {
-                // Detect DepthwiseConv if group == C_in (handled cleanly by Conv too)
-                string wName = gn.Inputs.Count > 1 ? gn.Inputs[1] : "";
-                if (g.Initializers.TryGetValue(wName, out var wt) && wt.Shape.Length >= 2 && wt.Shape[1] == 1 && gn.GetInt("group", 1) == wt.Shape[0])
-                {
-                    gn.OpType = GlacierOpType.DepthwiseConv;
-                }
-            }
-            g.Nodes.Add(gn);
+            g.Nodes.Add(ConvertOnnxNode(node, g.Nodes.Count, g.Initializers));
         }
 
         return g;
+    }
+
+    private static GlacierNode ConvertOnnxNode(OnnxNode node, int index, Dictionary<string, GlacierTensor> initializers)
+    {
+        var mappedOp = MapOnnxOp(node.OpType);
+        var gn = new GlacierNode
+        {
+            Name = string.IsNullOrEmpty(node.Name) ? $"{node.OpType}_{index}" : node.Name,
+            OpType = mappedOp,
+            CustomOpName = mappedOp == GlacierOpType.Custom ? node.OpType : string.Empty
+        };
+        gn.Inputs.AddRange(node.Inputs);
+        gn.Outputs.AddRange(node.Outputs);
+        foreach (var attr in node.Attributes)
+        {
+            gn.Attributes[attr.Name] = ConvertOnnxAttr(attr);
+        }
+        if (node.OpType == "Conv" && gn.GetInt("group", 1) > 1)
+        {
+            string wName = gn.Inputs.Count > 1 ? gn.Inputs[1] : "";
+            if (initializers.TryGetValue(wName, out var wt) && wt.Shape.Length >= 2 && wt.Shape[1] == 1 && gn.GetInt("group", 1) == wt.Shape[0])
+            {
+                gn.OpType = GlacierOpType.DepthwiseConv;
+            }
+        }
+        return gn;
     }
 
     public static OnnxModel ToOnnx(GlacierGraph graph, long opsetVersion = 18)
@@ -977,6 +1048,7 @@ public static class ModelConverter
             Shape = [.. a.TensorValue.Dims],
             RawData = a.TensorValue.ToRawBytes()
         }),
+        OnnxAttributeType.Graph when a.GraphValue is not null => GlacierAttribute.Graph(FromOnnx(new OnnxModel { Graph = a.GraphValue })),
         _ => GlacierAttribute.String(a.StringAsUtf8)
     };
 
@@ -1054,6 +1126,35 @@ public static class ModelConverter
         "QLinearConv" => GlacierOpType.QLinearConv,
         "QLinearAdd" => GlacierOpType.QLinearAdd,
         "QLinearGlobalAveragePool" => GlacierOpType.QLinearGlobalAveragePool,
+        "Attention" => GlacierOpType.Attention,
+        "GroupQueryAttention" => GlacierOpType.GroupQueryAttention,
+        "MultiHeadAttention" => GlacierOpType.MultiHeadAttention,
+        "RotaryEmbedding" => GlacierOpType.RotaryEmbedding,
+        "RMSNormalization" or "RMSNorm" or "SimplifiedLayerNormalization" or "SkipSimplifiedLayerNormalization" => GlacierOpType.RMSNormalization,
+        "GroupNormalization" => GlacierOpType.GroupNormalization,
+        "InstanceNormalization" => GlacierOpType.InstanceNormalization,
+        "MatMulNBits" => GlacierOpType.MatMulNBits,
+        "TopK" => GlacierOpType.TopK,
+        "NonMaxSuppression" => GlacierOpType.NonMaxSuppression,
+        "Where" => GlacierOpType.Where,
+        "Equal" => GlacierOpType.Equal,
+        "Greater" => GlacierOpType.Greater,
+        "Less" => GlacierOpType.Less,
+        "And" => GlacierOpType.And,
+        "Or" => GlacierOpType.Or,
+        "Not" => GlacierOpType.Not,
+        "Range" => GlacierOpType.Range,
+        "Tile" => GlacierOpType.Tile,
+        "ConstantOfShape" => GlacierOpType.ConstantOfShape,
+        "ScatterND" => GlacierOpType.ScatterND,
+        "ScatterElements" => GlacierOpType.ScatterElements,
+        "GatherND" => GlacierOpType.GatherND,
+        "GatherElements" => GlacierOpType.GatherElements,
+        "GridSample" => GlacierOpType.GridSample,
+        "RoiAlign" => GlacierOpType.RoiAlign,
+        "CumSum" => GlacierOpType.CumSum,
+        "Trilu" => GlacierOpType.Trilu,
+        "Einsum" => GlacierOpType.Einsum,
         _ => GlacierOpType.Custom
     };
 

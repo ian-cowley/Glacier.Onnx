@@ -35,8 +35,20 @@ public sealed class GlacierValueInfo
     public int QuantizedAxis { get; set; } = -1;
 }
 
-public sealed class GlacierGraph
+public sealed class GlacierFunction
 {
+    public string Name { get; set; } = string.Empty;
+    public string Domain { get; set; } = string.Empty;
+    public List<string> Inputs { get; } = [];
+    public List<string> Outputs { get; } = [];
+    public List<string> Attributes { get; } = [];
+    public List<GlacierNode> Nodes { get; } = [];
+}
+
+public sealed class GlacierGraph : IDisposable
+{
+    private readonly List<IDisposable> _ownedStores = [];
+
     public string Name { get; set; } = "glacier_graph";
     public string SourceFormat { get; set; } = "glacier";
     public List<GlacierValueInfo> Inputs { get; } = [];
@@ -44,7 +56,16 @@ public sealed class GlacierGraph
     public List<GlacierValueInfo> ValueInfo { get; } = [];
     public Dictionary<string, GlacierTensor> Initializers { get; } = new(StringComparer.Ordinal);
     public List<GlacierNode> Nodes { get; } = [];
+    public Dictionary<string, GlacierFunction> Functions { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> Metadata { get; } = new(StringComparer.Ordinal);
+
+    internal void RegisterOwnedStore(IDisposable store)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        _ownedStores.Add(store);
+    }
+
+    internal IReadOnlyList<IDisposable> OwnedStores => _ownedStores;
 
     public long TotalParameterCount()
     {
@@ -55,5 +76,24 @@ public sealed class GlacierGraph
             if (c > 0) total += c;
         }
         return total;
+    }
+
+    public long EstimatedWeightBytes()
+    {
+        long total = 0;
+        foreach (var t in Initializers.Values)
+        {
+            total += t.ByteLength;
+        }
+        return total;
+    }
+
+    public void Dispose()
+    {
+        foreach (var store in _ownedStores)
+        {
+            store.Dispose();
+        }
+        _ownedStores.Clear();
     }
 }

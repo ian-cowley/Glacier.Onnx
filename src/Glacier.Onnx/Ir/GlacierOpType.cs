@@ -91,5 +91,46 @@ public enum GlacierOpType
     QAveragePool,
     QLinearGlobalAveragePool,
 
+    // Fused Kernels (Optimizer Output)
+    FusedConvRelu,
+    FusedConvRelu6,
+    FusedConvSilu,
+    FusedGemmRelu,
+    FusedGemmGelu,
+    FusedMatMulAdd,
+
+    // Opset 21-23 Transformer & Block-Quantized Ops
+    Attention,
+    GroupQueryAttention,
+    MultiHeadAttention,
+    RotaryEmbedding,
+    RMSNormalization,
+    GroupNormalization,
+    InstanceNormalization,
+    MatMulNBits,
+
+    // Vision, Detection & Indexing Ops
+    TopK,
+    NonMaxSuppression,
+    Where,
+    Equal,
+    Greater,
+    Less,
+    And,
+    Or,
+    Not,
+    Range,
+    Tile,
+    ConstantOfShape,
+    ScatterND,
+    ScatterElements,
+    GatherND,
+    GatherElements,
+    GridSample,
+    RoiAlign,
+    CumSum,
+    Trilu,
+    Einsum,
+
     Custom
 }

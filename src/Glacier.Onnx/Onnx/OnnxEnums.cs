@@ -25,7 +25,9 @@ public enum OnnxDataType
     Float8E4M3FN = 17,
     Float8E4M3FNUZ = 18,
     Float8E5M2 = 19,
-    Float8E5M2FNUZ = 20
+    Float8E5M2FNUZ = 20,
+    Uint4 = 21,
+    Int4 = 22
 }
 
 /// <summary>

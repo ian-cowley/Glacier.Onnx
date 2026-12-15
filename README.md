@@ -4,14 +4,14 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-0891b2.svg)](LICENSE)
 [![.NET 10+](https://img.shields.io/badge/.NET-10%2B-512bd4.svg)](https://dotnet.microsoft.com/)
-[![Version](https://img.shields.io/badge/Version-1.1.0--preview.1-0ea5e9.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-2.0.0-0ea5e9.svg)](CHANGELOG.md)
 [![Native AOT](https://img.shields.io/badge/Native%20AOT-Ready-brightgreen.svg)](https://learn.microsoft.com/dotnet/core/deploying/native-aot/)
 [![Website](https://img.shields.io/badge/Website-glaciersoftware.dev-06b6d4.svg)](https://glaciersoftware.dev/)
 [![Glacier Ecosystem](https://img.shields.io/badge/Glacier-Ecosystem-0891b2.svg)](https://github.com/ian-cowley/Glacier.Ecosystem)
 
-`Glacier.Onnx` (`v1.1.0-preview.1`) is a pure C# model parser, format converter, INT8/UINT8 quantized runtime, and SIMD execution engine for .NET 10+. When your application needs to run conformance-tested `.onnx` or `.tflite` models without bundling native `onnxruntime` or `litert` binaries, `ModelConverter` and `GraphSession` handle loading, optimization, and execution in managed code.
+`Glacier.Onnx` (`v2.0.0`) is a pure C# model parser, format converter, Opset 21–23 quantized & transformer runtime, and SIMD + multi-GPU execution engine for .NET 10+. When an application needs to execute `.onnx`, `.tflite`, `.pb`, `.keras`, or `.safetensors` models without bundling native `onnxruntime` or `litert` binaries, `ModelConverter` and `GraphSession` handle loading, compile-time graph optimization (`Conv+BN` folding, operator fusion, `FunctionProto` inlining), and zero-allocation steady-state execution in managed Native AOT code.
 
-Hand-rolled `ProtobufReader` and `FlatBuffersReader` codecs parse directly over `ReadOnlySpan<byte>`, normalize NHWC layouts into canonical NCHW `GlacierGraph` IR, fold constant subgraphs topologically, reuse activation buffers via `BufferPlanner`, and dispatch AVX-VNNI / AVX2 / ARM64 dot-product kernels or `IGraphBackend` GPU delegates.
+Hand-rolled `ProtobufReader` and `FlatBuffersReader` codecs parse directly over `ReadOnlySpan<byte>` (with `MemoryMappedTensorStore` external-data support), normalize layouts into `GlacierGraph` IR, cache liveness-planned slots inside `ExecutionWorkspace`, dispatch AVX-512F / AVX-VNNI / AVX2 / ARM64 kernels on CPU, and partition supported subgraphs across real NVIDIA CUDA, AMD ROCm/HIP, Vulkan SPIR-V, and hardware DirectML/D3D12 devices via `Glacier.Onnx.Gpu`.
 
 ![Glacier.Onnx Overview](assets/overview.jpg)
 
@@ -55,17 +55,20 @@ ModelConverter.ExportSafetensorsPackage(graph, "out/mnist");
 > [!NOTE]
 > Conformance-verified operators include `Conv`, `DepthwiseConv`, `MatMul`, `Add`, `Relu`, `MaxPool`, `AveragePool`, `Softmax`, `Reshape`, `Transpose`, `Concat`, `QuantizeLinear`, `DequantizeLinear`, `QLinearMatMul`, `QLinearConv`, `QLinearAdd`, `QLinearGlobalAveragePool`, and `QAveragePool`. Other operators (`ConvTranspose`, `BatchNormalization`, `LayerNormalization`, `Gemm`, `LSTM`, `GRU`, `Resize`, `Gather`, `Slice`, `Pad`, `Split`, `ReduceMean`, `ReduceSum`, `QRelu`/`QSoftmax`) remain experimental.
 
-## Benchmarks (`v1.1.0-preview.1`)
+## Benchmarks (`v2.0.0`)
 
-Measured via `BenchmarkDotNet v0.15.8` (`ShortRun`) on AMD Ryzen AI 9 HX 370 (`.NET 10.0.15`, X64 AVX2/AVX-VNNI):
+Measured via `BenchmarkDotNet v0.15.8` (`ShortRun`) on AMD Ryzen AI 9 HX 370 (`.NET 10.0.16`, X64 RyuJIT `x86-64-v4`, AVX-512F/BW/VNNI + AVX2):
 
-| Workload | `v1.0.0` (Before) | `v1.1.0-preview.1` (After) | Allocated |
+| Workload | `v1.1.0-preview.1` | `v2.0.0` | Allocated (`v2.0.0`) |
 | :--- | ---: | ---: | ---: |
-| `GraphSession` 3-layer MLP (`64-128-64-10`) | `2.314 us` | **`1.687 us`** | `4,824 B` |
-| `GraphSession` `Conv2D+BN+Relu+GAP+FC` (`16x16`) | `40.180 us` | **`23.725 us`** | `80,480 B` |
-| `FP32` SIMD `Gemm` (`128x256x128`) | `356.987 us` | **`246.298 us`** | **`0 B`** |
-| `INT8` Per-Channel `QLinearMatMul` (`128x256x128`) | `3,951.995 us` | **`54.740 us`** (`72.2x`) | `16,672 B` |
-| `TFLite` INT8 Per-Channel `QLinearConv2D` (`1x16x16x8`) | `786.931 us` | **`29.983 us`** (`26.2x`) | `10,697 B` |
+| `GraphSession` 3-layer MLP (`64-128-64-10`, Workspace) | `1.687 us` | **`1.191 us`** | **`0 B`** |
+| `GraphSession` `Conv2D+BN+Relu+GAP+FC` (`16x16`, Workspace) | `23.725 us` | **`5.914 us`** | **`0 B`** |
+| `GraphSession` `Conv2D+BN+Relu+GAP+FC` (`16x16`, Dict) | `23.725 us` | **`5.019 us`** | `544 B` |
+| `FP32` SIMD `Gemm` (`128x256x128`) | `246.298 us` | **`96.252 us`** | **`0 B`** |
+| `INT8` Per-Channel `QLinearMatMul` (`128x256x128`) | `54.740 us` | `63.007 us` | `16,696 B` |
+| `TFLite` INT8 Per-Channel `QLinearConv2D` (`1x16x16x8`) | `29.983 us` | `31.413 us` | `9,882 B` |
+| `MatMulNBits` INT4 Blockwise (`1x512x512`, `bs=32`) | — | **`127.912 us`** | `72 B` |
+| `GQA Attention` Tiled Online-Softmax (`1x8x2x64x64`) | — | **`365.628 us`** | `197,337 B` |
 
 Reproduce with `dotnet run --project benchmarks/Glacier.Onnx.Benchmarks/Glacier.Onnx.Benchmarks.csproj -c Release -- --filter *`, and see [Full Benchmarks](docs/benchmarks.md).
 
@@ -81,7 +84,7 @@ Reproduce with `dotnet run --project benchmarks/Glacier.Onnx.Benchmarks/Glacier.
 `Glacier.Onnx` connects portable model graphs and weights with the compute, quantization, and training libraries in the [Glacier Ecosystem](https://github.com/ian-cowley/Glacier.Ecosystem):
 
 - [Glacier.Tensor](https://github.com/ian-cowley/Glacier.Tensor) — N-dimensional strided tensors and neural network layers
-- [Glacier.Gpu](https://github.com/ian-cowley/Glacier.Gpu) — bare-metal CUDA/Vulkan/D3D12 execution backends for `IGraphBackend`
+- [Glacier.Gpu](https://github.com/ian-cowley/Glacier.Gpu) — bare-metal CUDA/HIP/Vulkan/DirectML/D3D12 compute engines backing `Glacier.Onnx.Gpu` (`IGraphSubgraphBackend`)
 - [Glacier.Quant](https://github.com/ian-cowley/Glacier.Quant) — `Q4_K_M`, `Q8_0`, `FP8`, and Safetensors quantization pipelines
 - [Glacier.Vision](https://github.com/ian-cowley/Glacier.Vision) — SIMD image preprocessing feeding vision classifiers
 

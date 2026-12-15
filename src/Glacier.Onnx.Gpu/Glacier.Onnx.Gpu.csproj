@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>14</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <PackageId>Glacier.Onnx.Gpu</PackageId>
+    <Version>2.0.0</Version>
+    <Authors>Ian Cowley</Authors>
+    <Company>Glacier High-Performance Ecosystem</Company>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/ian-cowley/Glacier.Onnx</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/ian-cowley/Glacier.Onnx.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>onnx;gpu;cuda;rocm;hip;vulkan;directml;d3d12;net10;aot;glacier</PackageTags>
+    <Description>Zero-stub multi-vendor GPU subgraph backend (CUDA PTX, AMD ROCm/HIP HSACO, Vulkan SPIR-V, and hardware DirectML/D3D12 HLSL) for Glacier.Onnx.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Glacier.Onnx.Gpu.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Glacier.Onnx\Glacier.Onnx.csproj" />
+    <ProjectReference Include="..\..\..\Glacier.Gpu\src\Glacier.Gpu\Glacier.Gpu.csproj" Condition="Exists('..\..\..\Glacier.Gpu\src\Glacier.Gpu\Glacier.Gpu.csproj') and '$(UseLocalProjectReferences)' != 'false'" />
+    <PackageReference Include="Glacier.Gpu" Condition="!Exists('..\..\..\Glacier.Gpu\src\Glacier.Gpu\Glacier.Gpu.csproj') or '$(UseLocalProjectReferences)' == 'false'" />
+    <PackageReference Include="Vortice.Direct3D12" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Kernels\glacier_onnx_kernels.hsaco" Condition="Exists('Kernels\glacier_onnx_kernels.hsaco')" />
+    <Content Include="Kernels\glacier_onnx_kernels.hsaco" Condition="Exists('Kernels\glacier_onnx_kernels.hsaco')" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
