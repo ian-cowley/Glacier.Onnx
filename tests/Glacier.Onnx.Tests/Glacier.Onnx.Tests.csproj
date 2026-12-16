@@ -27,6 +27,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Glacier.Onnx\Glacier.Onnx.csproj" />
     <ProjectReference Include="..\..\src\Glacier.Onnx.Cli\Glacier.Onnx.Cli.csproj" />
+    <ProjectReference Include="..\..\src\Glacier.Onnx.Gpu\Glacier.Onnx.Gpu.csproj" />
   </ItemGroup>
 
   <ItemGroup>

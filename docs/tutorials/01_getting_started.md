@@ -79,6 +79,7 @@ You can test bundled conformance fixtures directly by running `dotnet test Glaci
 
 ## Next Steps
 
+- Continue to [Tutorial 02: Glacier.Onnx v2.0 Deep Dive](02_v2_deep_dive.md) for `ExecutionWorkspace`, `GraphOptimizer`, Opset 21-23 `GQA`/`RoPE`/`MatMulNBits`, external data confinement, and `Glacier.Onnx.Gpu`.
 - Read the [User Manual](../manual.md) for `ExecutionWorkspace`, `RuntimeTensorView`, `GlacierGpuGraphBackend`, and `glacier-convert` CLI usage.
 - Inspect [Architecture](../architecture.md) for `GraphOptimizer`, `MemoryMappedTensorStore`, `BufferPlanner`, and AVX-512 / AVX-VNNI kernels.
 - Check [Full Benchmark Results](../benchmarks.md) for `v2.0` FP32, INT8, INT4 `MatMulNBits`, and `GQA Attention` timings.
