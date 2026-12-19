@@ -48,39 +48,156 @@ public sealed unsafe class MemoryMappedTensorStore : IDisposable
 
     /// <summary>
     /// Resolves a relative external-data path safely confined inside <paramref name="modelDirectory"/>.
-    /// Rejects rooted paths and <c>..</c> directory traversal escapes.
+    /// Rejects rooted paths, <c>..</c> directory traversal escapes, and symlinks/junctions pointing outside the root.
     /// </summary>
     public static string ResolveConfinedPath(string modelDirectory, string relativeLocation)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(relativeLocation);
 
-        if (Path.IsPathRooted(relativeLocation))
+        if (Path.IsPathRooted(relativeLocation) || !string.IsNullOrEmpty(Path.GetPathRoot(relativeLocation)))
         {
             throw new InvalidDataException($"External data location must be relative, got rooted path '{relativeLocation}'.");
         }
 
-        string rootFull = Path.GetFullPath(modelDirectory);
-        if (!rootFull.EndsWith(Path.DirectorySeparatorChar))
-        {
-            rootFull += Path.DirectorySeparatorChar;
-        }
-
+        StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string rootFull = EnsureTrailingSeparator(CanonicalizePathRootDown(Path.GetFullPath(modelDirectory)));
         string combined = Path.GetFullPath(Path.Combine(rootFull, relativeLocation));
-        if (!combined.StartsWith(rootFull, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        if (!combined.StartsWith(rootFull, comparison))
         {
             throw new InvalidDataException($"External data location '{relativeLocation}' escapes model directory '{modelDirectory}'.");
         }
 
-        return combined;
+        string resolvedTarget = CanonicalizePathRootDown(combined);
+        if (!resolvedTarget.StartsWith(rootFull, comparison))
+        {
+            throw new InvalidDataException($"External data location '{relativeLocation}' escapes model directory '{modelDirectory}' via symbolic link or junction.");
+        }
+
+        return resolvedTarget;
+    }
+
+    private static string EnsureTrailingSeparator(string path)
+        => path.EndsWith(Path.DirectorySeparatorChar) ? path : path + Path.DirectorySeparatorChar;
+
+    private static string CanonicalizePathRootDown(string fullPath)
+    {
+        const int MaxSymlinkHops = 40;
+        string normalized = Path.GetFullPath(fullPath);
+        string root = Path.GetPathRoot(normalized) ?? string.Empty;
+        if (string.IsNullOrEmpty(root) || string.Equals(normalized, root, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        {
+            return normalized;
+        }
+
+        var pending = new Stack<string>();
+        string remainder = normalized[root.Length..];
+        string[] initialParts = remainder.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        for (int i = initialParts.Length - 1; i >= 0; i--)
+        {
+            pending.Push(initialParts[i]);
+        }
+
+        string current = root;
+        int hops = 0;
+        while (pending.Count > 0)
+        {
+            string segment = pending.Pop();
+            if (segment == ".")
+            {
+                continue;
+            }
+            if (segment == "..")
+            {
+                string? parent = Path.GetDirectoryName(current);
+                if (!string.IsNullOrEmpty(parent))
+                {
+                    current = parent;
+                }
+                continue;
+            }
+
+            string candidate = Path.Combine(current, segment);
+            string? linkTarget = TryGetImmediateLinkTarget(candidate);
+            if (linkTarget is not null)
+            {
+                if (++hops > MaxSymlinkHops)
+                {
+                    throw new InvalidDataException($"Too many symbolic link redirections while resolving '{fullPath}'.");
+                }
+
+                string targetFull = Path.IsPathRooted(linkTarget)
+                    ? Path.GetFullPath(linkTarget)
+                    : Path.GetFullPath(Path.Combine(current, linkTarget));
+                string targetRoot = Path.GetPathRoot(targetFull) ?? root;
+                string[] targetParts = targetFull[targetRoot.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+                for (int i = targetParts.Length - 1; i >= 0; i--)
+                {
+                    pending.Push(targetParts[i]);
+                }
+                current = targetRoot;
+                continue;
+            }
+
+            current = candidate;
+        }
+
+        return Path.GetFullPath(current);
+    }
+
+    private static string? TryGetImmediateLinkTarget(string path)
+    {
+        // Never call ResolveLinkTarget on volume roots (e.g. C:\ or /).
+        string? root = Path.GetPathRoot(path);
+        if (!string.IsNullOrEmpty(root) &&
+            string.Equals(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                          root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                          OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        try
+        {
+            var attrs = File.GetAttributes(path);
+            if ((attrs & FileAttributes.ReparsePoint) == 0)
+            {
+                return null;
+            }
+
+            if ((attrs & FileAttributes.Directory) != 0)
+            {
+                var dirInfo = new DirectoryInfo(path);
+                return dirInfo.LinkTarget;
+            }
+
+            var fileInfo = new FileInfo(path);
+            return fileInfo.LinkTarget;
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     public ReadOnlySpan<byte> GetSpan(long offset, int length)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (offset < 0 || length < 0 || offset + length > _length)
+        if (offset < 0 || length < 0 || offset > _length || length > _length - offset)
         {
-            throw new ArgumentOutOfRangeException(nameof(offset), $"Slice [{offset}..{offset + length}) is outside mapped file length {_length}.");
+            throw new ArgumentOutOfRangeException(nameof(offset), $"Slice (offset={offset}, length={length}) is outside mapped file length {_length}.");
         }
         return new ReadOnlySpan<byte>(_basePtr + offset, length);
     }
@@ -88,9 +205,9 @@ public sealed unsafe class MemoryMappedTensorStore : IDisposable
     public void CopyTo(long offset, long length, Span<byte> destination)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (offset < 0 || length < 0 || offset + length > _length)
+        if (offset < 0 || length < 0 || offset > _length || length > _length - offset)
         {
-            throw new ArgumentOutOfRangeException(nameof(offset), $"Slice [{offset}..{offset + length}) is outside mapped file length {_length}.");
+            throw new ArgumentOutOfRangeException(nameof(offset), $"Slice (offset={offset}, length={length}) is outside mapped file length {_length}.");
         }
         if (destination.Length < length)
         {

@@ -55,7 +55,22 @@ public readonly struct RuntimeTensorView
         => new(GlacierDataType.BFloat16, shape, data.Length, ushortMem: data);
 
     public static RuntimeTensorView FromBytes(GlacierDataType dataType, ReadOnlyMemory<byte> data, ReadOnlyMemory<long> shape, int elementCount = -1)
-        => new(dataType, shape, elementCount >= 0 ? elementCount : data.Length, byteMem: data);
+    {
+        if (elementCount < -1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(elementCount), elementCount, "Element count must be -1 or non-negative.");
+        }
+        int resolvedCount = elementCount >= 0 ? elementCount : data.Length;
+        if (elementCount >= 0)
+        {
+            long requiredBytes = dataType.ComputeStorageBytes(resolvedCount);
+            if (requiredBytes > data.Length)
+            {
+                throw new ArgumentException($"Byte buffer ({data.Length} B) is smaller than required {requiredBytes} B for {resolvedCount} {dataType} elements.", nameof(data));
+            }
+        }
+        return new(dataType, shape, resolvedCount, byteMem: data);
+    }
 
     public static RuntimeTensorView FromInt64s(ReadOnlyMemory<long> data, ReadOnlyMemory<long> shape)
         => new(GlacierDataType.Int64, shape, data.Length, int64Mem: data);

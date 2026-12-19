@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO.Compression;
 using System.Text.Json;
 using Glacier.Onnx.Ir;
@@ -11,6 +12,9 @@ namespace Glacier.Onnx.Keras;
 /// </summary>
 public static class KerasModelLoader
 {
+    public const long MaxEntryBytes = 256L * 1024 * 1024;
+    public const long MaxTotalArchiveBytes = 1024L * 1024 * 1024;
+
     public static GlacierGraph LoadFile(string path)
     {
         using var fs = File.OpenRead(path);
@@ -34,8 +38,9 @@ public static class KerasModelLoader
             throw new InvalidDataException("Keras archive does not contain config.json.");
         }
 
-        byte[] configBytes = ReadAllBytes(configEntry);
-        Dictionary<string, GlacierTensor> weights = LoadWeightsFromArchive(archive);
+        long totalRead = 0;
+        byte[] configBytes = ReadAllBytes(configEntry, ref totalRead);
+        Dictionary<string, GlacierTensor> weights = LoadWeightsFromArchive(archive, ref totalRead);
 
         using var doc = JsonDocument.Parse(configBytes);
         return BuildGraphFromConfig(doc.RootElement, weights);
@@ -71,13 +76,13 @@ public static class KerasModelLoader
         return ms.ToArray();
     }
 
-    private static Dictionary<string, GlacierTensor> LoadWeightsFromArchive(ZipArchive archive)
+    private static Dictionary<string, GlacierTensor> LoadWeightsFromArchive(ZipArchive archive, ref long totalRead)
     {
         var stEntry = archive.GetEntry("model.weights.safetensors")
             ?? archive.Entries.FirstOrDefault(static e => e.Name.EndsWith(".safetensors", StringComparison.OrdinalIgnoreCase));
         if (stEntry is not null)
         {
-            var (tensors, _) = SafetensorsFile.Read(ReadAllBytes(stEntry));
+            var (tensors, _) = SafetensorsFile.Read(ReadAllBytes(stEntry, ref totalRead));
             return tensors;
         }
 
@@ -85,18 +90,46 @@ public static class KerasModelLoader
             ?? archive.Entries.FirstOrDefault(static e => e.Name.EndsWith(".h5", StringComparison.OrdinalIgnoreCase) || e.Name.EndsWith(".hdf5", StringComparison.OrdinalIgnoreCase));
         if (h5Entry is not null)
         {
-            return Hdf5Reader.ReadDatasets(ReadAllBytes(h5Entry));
+            return Hdf5Reader.ReadDatasets(ReadAllBytes(h5Entry, ref totalRead));
         }
 
         return new Dictionary<string, GlacierTensor>(StringComparer.Ordinal);
     }
 
-    private static byte[] ReadAllBytes(ZipArchiveEntry entry)
+    private static byte[] ReadAllBytes(ZipArchiveEntry entry, ref long totalRead)
     {
+        if (entry.Length > MaxEntryBytes)
+        {
+            throw new InvalidDataException($"Keras archive entry '{entry.FullName}' exceeds maximum allowed size ({MaxEntryBytes} bytes).");
+        }
+
         using var s = entry.Open();
         using var ms = new MemoryStream();
-        s.CopyTo(ms);
-        return ms.ToArray();
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(81920);
+        try
+        {
+            long entryBytes = 0;
+            int read;
+            while ((read = s.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                entryBytes += read;
+                totalRead += read;
+                if (entryBytes > MaxEntryBytes)
+                {
+                    throw new InvalidDataException($"Keras archive entry '{entry.FullName}' exceeds maximum allowed size ({MaxEntryBytes} bytes).");
+                }
+                if (totalRead > MaxTotalArchiveBytes)
+                {
+                    throw new InvalidDataException($"Keras archive exceeds maximum total uncompressed size ({MaxTotalArchiveBytes} bytes).");
+                }
+                ms.Write(buffer, 0, read);
+            }
+            return ms.ToArray();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private static GlacierGraph BuildGraphFromConfig(JsonElement root, Dictionary<string, GlacierTensor> weights)

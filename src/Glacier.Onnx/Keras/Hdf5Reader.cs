@@ -11,6 +11,8 @@ namespace Glacier.Onnx.Keras;
 /// </summary>
 public static class Hdf5Reader
 {
+    private const int MaxRecursionDepth = 64;
+
     private static ReadOnlySpan<byte> Hdf5Signature => [0x89, (byte)'H', (byte)'D', (byte)'F', 0x0D, 0x0A, 0x1A, 0x0A];
 
     public static bool IsHdf5(ReadOnlySpan<byte> data)
@@ -78,6 +80,8 @@ public static class Hdf5Reader
         public byte[] Data { get; } = data;
         public int OffsetSize { get; } = offsetSize;
         public int LengthSize { get; } = lengthSize;
+        public HashSet<long> VisitedGroups { get; } = [];
+        public HashSet<long> VisitedContinuations { get; } = [];
     }
 
     private static void TraverseGroup(
@@ -86,8 +90,22 @@ public static class Hdf5Reader
         ulong headerAddr,
         ulong btreeAddr,
         ulong heapAddr,
-        Dictionary<string, GlacierTensor> result)
+        Dictionary<string, GlacierTensor> result,
+        int depth = 0)
     {
+        if (depth > MaxRecursionDepth)
+        {
+            throw new InvalidDataException($"HDF5 group nesting exceeds maximum depth ({MaxRecursionDepth}).");
+        }
+        if (headerAddr >= (ulong)ctx.Data.Length)
+        {
+            return;
+        }
+        if (!ctx.VisitedGroups.Add((long)headerAddr))
+        {
+            return;
+        }
+
         var info = ReadObjectHeader(ctx, headerAddr);
 
         // If this is a dataset (has dataspace + datatype + data layout)
@@ -116,7 +134,7 @@ public static class Hdf5Reader
             foreach (var child in ReadV1GroupChildren(ctx, btreeAddr, heapAddr))
             {
                 string childPath = string.IsNullOrEmpty(prefix) ? child.Name : $"{prefix}/{child.Name}";
-                TraverseGroup(ctx, childPath, child.ObjectHeaderAddr, child.BTreeAddr, child.HeapAddr, result);
+                TraverseGroup(ctx, childPath, child.ObjectHeaderAddr, child.BTreeAddr, child.HeapAddr, result, depth + 1);
             }
         }
 
@@ -126,7 +144,7 @@ public static class Hdf5Reader
             if (link.ObjectHeaderAddr != 0)
             {
                 string childPath = string.IsNullOrEmpty(prefix) ? link.Name : $"{prefix}/{link.Name}";
-                TraverseGroup(ctx, childPath, link.ObjectHeaderAddr, 0, 0, result);
+                TraverseGroup(ctx, childPath, link.ObjectHeaderAddr, 0, 0, result, depth + 1);
             }
         }
     }
@@ -158,43 +176,59 @@ public static class Hdf5Reader
             if ((flags & 0x20) != 0) pos += 16; // timestamps (4 x 4 bytes)
             if ((flags & 0x10) != 0) pos += 4;  // non-default attr phase change
             int chunkSizeBytes = 1 << (flags & 0x03);
+            if (pos + chunkSizeBytes > ctx.Data.Length) return info;
             ulong chunk0Size = ReadLength(ctx.Data, pos, chunkSizeBytes);
             pos += chunkSizeBytes;
-            int end = Math.Min(ctx.Data.Length, pos + checked((int)chunk0Size));
-            ParseV2Messages(ctx, pos, end, (flags & 0x04) != 0, info);
+            int remaining = ctx.Data.Length - pos;
+            int end = chunk0Size >= (ulong)remaining ? ctx.Data.Length : pos + (int)chunk0Size;
+            ParseV2Messages(ctx, pos, end, (flags & 0x04) != 0, info, depth: 0);
         }
         else
         {
             // Object Header v1
+            if (pos + 16 > ctx.Data.Length) return info;
             byte version = ctx.Data[pos];
             if (version != 1) return info;
             ushort numMsgs = BinaryPrimitives.ReadUInt16LittleEndian(ctx.Data.AsSpan(pos + 2, 2));
             uint headerDataSize = BinaryPrimitives.ReadUInt32LittleEndian(ctx.Data.AsSpan(pos + 8, 4));
             pos += 16; // aligned to 8 bytes (12 bytes header + 4 reserved/padding)
-            int end = Math.Min(ctx.Data.Length, pos + checked((int)headerDataSize));
-            ParseV1Messages(ctx, pos, end, numMsgs, info);
+            int remaining = ctx.Data.Length - pos;
+            int end = headerDataSize >= (uint)remaining ? ctx.Data.Length : pos + (int)headerDataSize;
+            ParseV1Messages(ctx, pos, end, numMsgs, info, depth: 0);
         }
 
         return info;
     }
 
-    private static void ParseV1Messages(Hdf5Context ctx, int pos, int end, int maxMsgs, Hdf5ObjectInfo info)
+    private static void ParseV1Messages(Hdf5Context ctx, int pos, int end, int maxMsgs, Hdf5ObjectInfo info, int depth)
     {
+        if (depth > MaxRecursionDepth)
+        {
+            throw new InvalidDataException($"HDF5 v1 object header continuation nesting exceeds maximum depth ({MaxRecursionDepth}).");
+        }
+
         int readCount = 0;
         while (pos + 8 <= end && readCount < maxMsgs)
         {
             ushort type = BinaryPrimitives.ReadUInt16LittleEndian(ctx.Data.AsSpan(pos, 2));
             ushort msgSize = BinaryPrimitives.ReadUInt16LittleEndian(ctx.Data.AsSpan(pos + 2, 2));
             pos += 8;
-            if (pos + msgSize > ctx.Data.Length) break;
+            if ((long)pos + msgSize > end) break;
 
             if (type == 0x0010) // Object Header Continuation
             {
-                ulong contAddr = ReadOffset(ctx.Data, pos, ctx.OffsetSize);
-                ulong contLen = ReadLength(ctx.Data, pos + ctx.OffsetSize, ctx.LengthSize);
-                int cPos = checked((int)contAddr);
-                int cEnd = Math.Min(ctx.Data.Length, cPos + checked((int)contLen));
-                ParseV1Messages(ctx, cPos, cEnd, maxMsgs - readCount, info);
+                if (ctx.OffsetSize + ctx.LengthSize <= msgSize)
+                {
+                    ulong contAddr = ReadOffset(ctx.Data, pos, ctx.OffsetSize);
+                    ulong contLen = ReadLength(ctx.Data, pos + ctx.OffsetSize, ctx.LengthSize);
+                    if (contAddr < (ulong)ctx.Data.Length && ctx.VisitedContinuations.Add((long)contAddr))
+                    {
+                        int cPos = (int)contAddr;
+                        int remaining = ctx.Data.Length - cPos;
+                        int cEnd = contLen >= (ulong)remaining ? ctx.Data.Length : cPos + (int)contLen;
+                        ParseV1Messages(ctx, cPos, cEnd, maxMsgs - readCount, info, depth + 1);
+                    }
+                }
             }
             else
             {
@@ -202,13 +236,19 @@ public static class Hdf5Reader
             }
 
             int padded = (msgSize + 7) & ~7;
+            if (padded > end - pos) break;
             pos += padded;
             readCount++;
         }
     }
 
-    private static void ParseV2Messages(Hdf5Context ctx, int pos, int end, bool creationOrderTracked, Hdf5ObjectInfo info)
+    private static void ParseV2Messages(Hdf5Context ctx, int pos, int end, bool creationOrderTracked, Hdf5ObjectInfo info, int depth)
     {
+        if (depth > MaxRecursionDepth)
+        {
+            throw new InvalidDataException($"HDF5 v2 object header continuation nesting exceeds maximum depth ({MaxRecursionDepth}).");
+        }
+
         while (pos + 4 <= end)
         {
             byte type = ctx.Data[pos];
@@ -216,17 +256,27 @@ public static class Hdf5Reader
             // byte msgFlags = ctx.Data[pos + 3];
             pos += 4;
             if (creationOrderTracked) pos += 2;
-            if (pos + msgSize > end) break;
+            if ((long)pos + msgSize > end) break;
 
             if (type == 0x10) // Continuation ('OCHK')
             {
-                ulong contAddr = ReadOffset(ctx.Data, pos, ctx.OffsetSize);
-                ulong contLen = ReadLength(ctx.Data, pos + ctx.OffsetSize, ctx.LengthSize);
-                int cPos = checked((int)contAddr);
-                if (cPos + 4 <= ctx.Data.Length && ctx.Data[cPos] == (byte)'O' && ctx.Data[cPos + 1] == (byte)'C')
+                if (ctx.OffsetSize + ctx.LengthSize <= msgSize)
                 {
-                    int cEnd = Math.Min(ctx.Data.Length, cPos + checked((int)contLen));
-                    ParseV2Messages(ctx, cPos + 4, cEnd - 4, creationOrderTracked, info);
+                    ulong contAddr = ReadOffset(ctx.Data, pos, ctx.OffsetSize);
+                    ulong contLen = ReadLength(ctx.Data, pos + ctx.OffsetSize, ctx.LengthSize);
+                    if (contAddr < (ulong)ctx.Data.Length && ctx.VisitedContinuations.Add((long)contAddr))
+                    {
+                        int cPos = (int)contAddr;
+                        if (cPos + 4 <= ctx.Data.Length && ctx.Data[cPos] == (byte)'O' && ctx.Data[cPos + 1] == (byte)'C')
+                        {
+                            int remaining = ctx.Data.Length - cPos;
+                            int cEnd = contLen >= (ulong)remaining ? ctx.Data.Length : cPos + (int)contLen;
+                            if (cPos + 4 <= cEnd - 4)
+                            {
+                                ParseV2Messages(ctx, cPos + 4, cEnd - 4, creationOrderTracked, info, depth + 1);
+                            }
+                        }
+                    }
                 }
             }
             else

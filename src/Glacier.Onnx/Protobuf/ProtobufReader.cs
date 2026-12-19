@@ -9,6 +9,8 @@ namespace Glacier.Onnx.Protobuf;
 /// </summary>
 public ref struct ProtobufReader
 {
+    public const int MaxRecursionDepth = 64;
+
     private readonly ReadOnlySpan<byte> _data;
     private int _offset;
 
@@ -140,12 +142,12 @@ public ref struct ProtobufReader
 
     public ReadOnlySpan<byte> ReadBytesSpan()
     {
-        int length = checked((int)ReadVarint32());
-        if (length < 0)
+        ulong rawLen = ReadVarint64();
+        if (rawLen > int.MaxValue || rawLen > (ulong)(_data.Length - _offset))
         {
-            throw new InvalidDataException($"Negative Protobuf length-delimited size: {length}");
+            throw new InvalidDataException($"Invalid Protobuf length-delimited size: {rawLen} ({Remaining} remaining).");
         }
-        EnsureAvailable(length);
+        int length = (int)rawLen;
         ReadOnlySpan<byte> slice = _data.Slice(_offset, length);
         _offset += length;
         return slice;
@@ -262,7 +264,9 @@ public ref struct ProtobufReader
         }
     }
 
-    public void SkipField(ProtobufWireType wireType)
+    public void SkipField(ProtobufWireType wireType) => SkipField(wireType, 0);
+
+    private void SkipField(ProtobufWireType wireType, int depth)
     {
         switch (wireType)
         {
@@ -274,22 +278,29 @@ public ref struct ProtobufReader
                 _offset += 8;
                 break;
             case ProtobufWireType.LengthDelimited:
-                int len = checked((int)ReadVarint32());
-                EnsureAvailable(len);
-                _offset += len;
+                ulong rawLen = ReadVarint64();
+                if (rawLen > int.MaxValue || rawLen > (ulong)(_data.Length - _offset))
+                {
+                    throw new InvalidDataException($"Invalid Protobuf length-delimited size: {rawLen} ({Remaining} remaining).");
+                }
+                _offset += (int)rawLen;
                 break;
             case ProtobufWireType.Fixed32:
                 EnsureAvailable(4);
                 _offset += 4;
                 break;
             case ProtobufWireType.StartGroup:
+                if (depth >= MaxRecursionDepth)
+                {
+                    throw new InvalidDataException($"Protobuf StartGroup nesting exceeds maximum depth ({MaxRecursionDepth}).");
+                }
                 while (TryReadTag(out _, out ProtobufWireType innerType))
                 {
                     if (innerType == ProtobufWireType.EndGroup)
                     {
                         break;
                     }
-                    SkipField(innerType);
+                    SkipField(innerType, depth + 1);
                 }
                 break;
             case ProtobufWireType.EndGroup:

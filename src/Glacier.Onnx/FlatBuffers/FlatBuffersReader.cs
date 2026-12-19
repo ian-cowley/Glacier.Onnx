@@ -42,32 +42,73 @@ public sealed class FlatBuffersReader
         return Encoding.ASCII.GetString(_buffer, 4, 4);
     }
 
+    private void EnsureRange(long offset, long length)
+    {
+        if (offset < 0 || length < 0 || offset > _buffer.Length || length > _buffer.Length - offset)
+        {
+            throw new InvalidDataException($"FlatBuffers range [{offset}..+{length}) exceeds buffer length {_buffer.Length}.");
+        }
+    }
+
+    private int ReadOffsetTarget(int pos)
+    {
+        EnsureRange(pos, 4);
+        uint rel = BinaryPrimitives.ReadUInt32LittleEndian(_buffer.AsSpan(pos, 4));
+        long target = (long)pos + rel;
+        if (target < 0 || target > _buffer.Length - 4)
+        {
+            throw new InvalidDataException($"Invalid FlatBuffers relative offset target: {target} (buffer length {_buffer.Length}).");
+        }
+        return (int)target;
+    }
+
     public int GetRootTableOffset()
     {
-        int offset = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(_buffer.AsSpan(0, 4)));
-        if (offset < 4 || offset >= _buffer.Length)
+        uint rawOffset = BinaryPrimitives.ReadUInt32LittleEndian(_buffer.AsSpan(0, 4));
+        if (rawOffset < 4 || rawOffset > (uint)(_buffer.Length - 4))
         {
-            throw new InvalidDataException($"Invalid FlatBuffers root offset: {offset}");
+            throw new InvalidDataException($"Invalid FlatBuffers root offset: {rawOffset}");
         }
-        return offset;
+        return (int)rawOffset;
     }
 
     public int GetFieldOffset(int tablePos, int fieldIndex)
     {
+        if ((uint)tablePos > (uint)(_buffer.Length - 4))
+        {
+            throw new InvalidDataException($"Invalid FlatBuffers table position: {tablePos}");
+        }
+        if (fieldIndex < 0)
+        {
+            throw new InvalidDataException($"Invalid FlatBuffers field index: {fieldIndex}");
+        }
         int soffset = BinaryPrimitives.ReadInt32LittleEndian(_buffer.AsSpan(tablePos, 4));
-        int vtablePos = tablePos - soffset;
-        if (vtablePos < 0 || vtablePos + 4 > _buffer.Length)
+        long vtablePos = (long)tablePos - soffset;
+        if (vtablePos < 0 || vtablePos > _buffer.Length - 4)
         {
             throw new InvalidDataException($"Invalid FlatBuffers vtable position: {vtablePos}");
         }
-        ushort vtableLen = BinaryPrimitives.ReadUInt16LittleEndian(_buffer.AsSpan(vtablePos, 2));
-        int entryOffset = 4 + fieldIndex * 2;
+        ushort vtableLen = BinaryPrimitives.ReadUInt16LittleEndian(_buffer.AsSpan((int)vtablePos, 2));
+        if (vtableLen < 4 || vtablePos > _buffer.Length - vtableLen)
+        {
+            throw new InvalidDataException($"Invalid FlatBuffers vtable length: {vtableLen}");
+        }
+        long entryOffset = 4L + (long)fieldIndex * 2;
         if (entryOffset + 2 > vtableLen)
         {
             return 0;
         }
-        ushort relOffset = BinaryPrimitives.ReadUInt16LittleEndian(_buffer.AsSpan(vtablePos + entryOffset, 2));
-        return relOffset == 0 ? 0 : tablePos + relOffset;
+        ushort relOffset = BinaryPrimitives.ReadUInt16LittleEndian(_buffer.AsSpan((int)(vtablePos + entryOffset), 2));
+        if (relOffset == 0)
+        {
+            return 0;
+        }
+        long fieldPos = (long)tablePos + relOffset;
+        if (fieldPos < 0 || fieldPos >= _buffer.Length)
+        {
+            throw new InvalidDataException($"Invalid FlatBuffers field position: {fieldPos}");
+        }
+        return (int)fieldPos;
     }
 
     public bool HasField(int tablePos, int fieldIndex) => GetFieldOffset(tablePos, fieldIndex) != 0;
@@ -93,46 +134,54 @@ public sealed class FlatBuffersReader
     public int ReadInt32(int tablePos, int fieldIndex, int defaultValue = 0)
     {
         int pos = GetFieldOffset(tablePos, fieldIndex);
-        return pos == 0 ? defaultValue : BinaryPrimitives.ReadInt32LittleEndian(_buffer.AsSpan(pos, 4));
+        if (pos == 0) return defaultValue;
+        EnsureRange(pos, 4);
+        return BinaryPrimitives.ReadInt32LittleEndian(_buffer.AsSpan(pos, 4));
     }
 
     public uint ReadUInt32(int tablePos, int fieldIndex, uint defaultValue = 0)
     {
         int pos = GetFieldOffset(tablePos, fieldIndex);
-        return pos == 0 ? defaultValue : BinaryPrimitives.ReadUInt32LittleEndian(_buffer.AsSpan(pos, 4));
+        if (pos == 0) return defaultValue;
+        EnsureRange(pos, 4);
+        return BinaryPrimitives.ReadUInt32LittleEndian(_buffer.AsSpan(pos, 4));
     }
 
     public long ReadInt64(int tablePos, int fieldIndex, long defaultValue = 0)
     {
         int pos = GetFieldOffset(tablePos, fieldIndex);
-        return pos == 0 ? defaultValue : BinaryPrimitives.ReadInt64LittleEndian(_buffer.AsSpan(pos, 8));
+        if (pos == 0) return defaultValue;
+        EnsureRange(pos, 8);
+        return BinaryPrimitives.ReadInt64LittleEndian(_buffer.AsSpan(pos, 8));
     }
 
     public float ReadFloat(int tablePos, int fieldIndex, float defaultValue = 0f)
     {
         int pos = GetFieldOffset(tablePos, fieldIndex);
-        return pos == 0 ? defaultValue : BinaryPrimitives.ReadSingleLittleEndian(_buffer.AsSpan(pos, 4));
+        if (pos == 0) return defaultValue;
+        EnsureRange(pos, 4);
+        return BinaryPrimitives.ReadSingleLittleEndian(_buffer.AsSpan(pos, 4));
     }
 
     public int ReadTableOffset(int tablePos, int fieldIndex)
     {
         int pos = GetFieldOffset(tablePos, fieldIndex);
         if (pos == 0) return 0;
-        return pos + checked((int)BinaryPrimitives.ReadUInt32LittleEndian(_buffer.AsSpan(pos, 4)));
+        return ReadOffsetTarget(pos);
     }
 
     public string ReadString(int tablePos, int fieldIndex)
     {
         int pos = GetFieldOffset(tablePos, fieldIndex);
         if (pos == 0) return string.Empty;
-        int strStart = pos + checked((int)BinaryPrimitives.ReadUInt32LittleEndian(_buffer.AsSpan(pos, 4)));
-        return ReadStringAt(strStart);
+        return ReadStringAt(ReadOffsetTarget(pos));
     }
 
     public string ReadStringAt(int strStart)
     {
+        EnsureRange(strStart, 4);
         int len = BinaryPrimitives.ReadInt32LittleEndian(_buffer.AsSpan(strStart, 4));
-        if (len < 0 || strStart + 4 + len > _buffer.Length)
+        if (len < 0 || (long)strStart + 4 + len > _buffer.Length)
         {
             throw new InvalidDataException($"Invalid FlatBuffers string length: {len}");
         }
@@ -147,7 +196,7 @@ public sealed class FlatBuffersReader
             dataStart = 0;
             return 0;
         }
-        int vecStart = pos + checked((int)BinaryPrimitives.ReadUInt32LittleEndian(_buffer.AsSpan(pos, 4)));
+        int vecStart = ReadOffsetTarget(pos);
         int count = BinaryPrimitives.ReadInt32LittleEndian(_buffer.AsSpan(vecStart, 4));
         if (count < 0)
         {
@@ -157,9 +206,23 @@ public sealed class FlatBuffersReader
         return count;
     }
 
+    private int GetCheckedVectorCount(int tablePos, int fieldIndex, int elementSize, out int dataStart)
+    {
+        int count = GetVectorCount(tablePos, fieldIndex, out dataStart);
+        if (count > 0)
+        {
+            long byteLen = (long)count * elementSize;
+            if ((long)dataStart + byteLen > _buffer.Length)
+            {
+                throw new InvalidDataException($"FlatBuffers vector ({count} x {elementSize} B at {dataStart}) exceeds buffer length {_buffer.Length}.");
+            }
+        }
+        return count;
+    }
+
     public byte[] ReadByteVector(int tablePos, int fieldIndex)
     {
-        int count = GetVectorCount(tablePos, fieldIndex, out int start);
+        int count = GetCheckedVectorCount(tablePos, fieldIndex, 1, out int start);
         if (count == 0) return [];
         byte[] result = new byte[count];
         _buffer.AsSpan(start, count).CopyTo(result);
@@ -168,7 +231,7 @@ public sealed class FlatBuffersReader
 
     public int[] ReadInt32Vector(int tablePos, int fieldIndex)
     {
-        int count = GetVectorCount(tablePos, fieldIndex, out int start);
+        int count = GetCheckedVectorCount(tablePos, fieldIndex, 4, out int start);
         if (count == 0) return [];
         int[] result = new int[count];
         for (int i = 0; i < count; i++)
@@ -180,7 +243,7 @@ public sealed class FlatBuffersReader
 
     public long[] ReadInt64Vector(int tablePos, int fieldIndex)
     {
-        int count = GetVectorCount(tablePos, fieldIndex, out int start);
+        int count = GetCheckedVectorCount(tablePos, fieldIndex, 8, out int start);
         if (count == 0) return [];
         long[] result = new long[count];
         for (int i = 0; i < count; i++)
@@ -192,7 +255,7 @@ public sealed class FlatBuffersReader
 
     public float[] ReadFloatVector(int tablePos, int fieldIndex)
     {
-        int count = GetVectorCount(tablePos, fieldIndex, out int start);
+        int count = GetCheckedVectorCount(tablePos, fieldIndex, 4, out int start);
         if (count == 0) return [];
         float[] result = new float[count];
         for (int i = 0; i < count; i++)
@@ -204,27 +267,26 @@ public sealed class FlatBuffersReader
 
     public int[] ReadTableVectorOffsets(int tablePos, int fieldIndex)
     {
-        int count = GetVectorCount(tablePos, fieldIndex, out int start);
+        int count = GetCheckedVectorCount(tablePos, fieldIndex, 4, out int start);
         if (count == 0) return [];
         int[] offsets = new int[count];
         for (int i = 0; i < count; i++)
         {
             int elemPos = start + i * 4;
-            offsets[i] = elemPos + checked((int)BinaryPrimitives.ReadUInt32LittleEndian(_buffer.AsSpan(elemPos, 4)));
+            offsets[i] = ReadOffsetTarget(elemPos);
         }
         return offsets;
     }
 
     public string[] ReadStringVector(int tablePos, int fieldIndex)
     {
-        int count = GetVectorCount(tablePos, fieldIndex, out int start);
+        int count = GetCheckedVectorCount(tablePos, fieldIndex, 4, out int start);
         if (count == 0) return [];
         string[] result = new string[count];
         for (int i = 0; i < count; i++)
         {
             int elemPos = start + i * 4;
-            int strStart = elemPos + checked((int)BinaryPrimitives.ReadUInt32LittleEndian(_buffer.AsSpan(elemPos, 4)));
-            result[i] = ReadStringAt(strStart);
+            result[i] = ReadStringAt(ReadOffsetTarget(elemPos));
         }
         return result;
     }

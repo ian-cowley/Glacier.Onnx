@@ -11,7 +11,7 @@
 | :--- | :--- | :--- |
 | 1 | **Zero External Dependencies in Core** | `src/Glacier.Onnx` uses only .NET 10 BCL types (`Vector512<T>`, `Vector<T>`, `Utf8JsonWriter`, `JsonDocument`, `MemoryMappedFile`, `ZipArchive`). |
 | 2 | **Zero-Allocation Steady-State Execution** | `ExecutionWorkspace`, `RuntimeTensorView`, and `NamedTensorView` reuse pre-allocated `BufferPool` slots and scratch arrays (`0 B` steady-state inference). |
-| 3 | **Unified Graph Semantics & Optimization** | `ModelConverter` normalizes ONNX, TFLite, TensorFlow, and Keras models into canonical NCHW `GlacierGraph` IR; `GraphOptimizer` performs folding, fusion, and inlining. |
+| 3 | **Unified Graph Semantics & Optimization** | `ModelConverter` normalizes ONNX, TFLite, TensorFlow, and Keras models into canonical NCHW `GlacierGraph` IR; `GraphOptimizer` runs folding, fusion, and inlining. |
 | 4 | **Multi-Vendor Hardware Offload** | `Glacier.Onnx.Gpu` implements `IGraphSubgraphBackend` over `Glacier.Gpu 2.0.0` (CUDA PTX, AMD ROCm/HIP HSACO, Vulkan SPIR-V, and hardware DirectML/D3D12 HLSL). |
 
 ## 2. Architecture Constraints
