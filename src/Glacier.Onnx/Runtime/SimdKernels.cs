@@ -54,6 +54,10 @@ public static unsafe class SimdKernels
     public static void Add(ReadOnlySpan<float> a, ReadOnlySpan<float> b, Span<float> dst)
     {
         int n = dst.Length;
+        if (a.Length < n || b.Length < n)
+        {
+            throw new ArgumentException($"Input spans (a={a.Length}, b={b.Length}) must be at least dst.Length ({n}).");
+        }
         int i = 0;
         if (Avx512F.IsSupported && n >= 16)
         {
@@ -78,6 +82,10 @@ public static unsafe class SimdKernels
     public static void Sub(ReadOnlySpan<float> a, ReadOnlySpan<float> b, Span<float> dst)
     {
         int n = dst.Length;
+        if (a.Length < n || b.Length < n)
+        {
+            throw new ArgumentException($"Input spans (a={a.Length}, b={b.Length}) must be at least dst.Length ({n}).");
+        }
         int i = 0;
         if (Avx512F.IsSupported && n >= 16)
         {
@@ -102,6 +110,10 @@ public static unsafe class SimdKernels
     public static void Mul(ReadOnlySpan<float> a, ReadOnlySpan<float> b, Span<float> dst)
     {
         int n = dst.Length;
+        if (a.Length < n || b.Length < n)
+        {
+            throw new ArgumentException($"Input spans (a={a.Length}, b={b.Length}) must be at least dst.Length ({n}).");
+        }
         int i = 0;
         if (Avx512F.IsSupported && n >= 16)
         {
@@ -126,6 +138,10 @@ public static unsafe class SimdKernels
     public static void Div(ReadOnlySpan<float> a, ReadOnlySpan<float> b, Span<float> dst)
     {
         int n = dst.Length;
+        if (a.Length < n || b.Length < n)
+        {
+            throw new ArgumentException($"Input spans (a={a.Length}, b={b.Length}) must be at least dst.Length ({n}).");
+        }
         int i = 0;
         if (Avx512F.IsSupported && n >= 16)
         {

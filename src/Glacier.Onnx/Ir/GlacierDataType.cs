@@ -48,9 +48,9 @@ public static class GlacierDataTypeExtensions
         if (elementCount <= 0) return 0;
         if (dt is GlacierDataType.Int4 or GlacierDataType.UInt4)
         {
-            return (elementCount + 1) / 2;
+            return (elementCount / 2) + (elementCount & 1);
         }
-        return elementCount * dt.ElementSizeBytes();
+        return checked(elementCount * dt.ElementSizeBytes());
     }
 
     public static int ElementSizeBytes(this GlacierDataType dt) => dt switch

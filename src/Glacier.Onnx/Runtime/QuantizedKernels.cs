@@ -89,14 +89,18 @@ public static unsafe class QuantizedKernels
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static byte QuantizeByte(float value, float scale, long zeroPoint, GlacierDataType targetType)
     {
-        int q = (int)MathF.Round(value / scale, MidpointRounding.ToEven) + (int)zeroPoint;
-        if (targetType == GlacierDataType.Int8)
+        if (scale == 0f || !float.IsFinite(scale))
         {
-            q = Math.Clamp(q, -128, 127);
-            return unchecked((byte)(sbyte)q);
+            throw new ArgumentOutOfRangeException(nameof(scale), scale, "Quantization scale must be finite and non-zero.");
         }
-        q = Math.Clamp(q, 0, 255);
-        return (byte)q;
+        int qMin = targetType == GlacierDataType.Int8 ? -128 : 0;
+        int qMax = targetType == GlacierDataType.Int8 ? 127 : 255;
+        double scaled = Math.Round((double)value / scale, MidpointRounding.ToEven);
+        double qDouble = double.IsNaN(scaled) ? zeroPoint : scaled + zeroPoint;
+        if (qDouble <= qMin) return targetType == GlacierDataType.Int8 ? unchecked((byte)(sbyte)qMin) : (byte)qMin;
+        if (qDouble >= qMax) return targetType == GlacierDataType.Int8 ? unchecked((byte)(sbyte)qMax) : (byte)qMax;
+        int q = (int)qDouble;
+        return targetType == GlacierDataType.Int8 ? unchecked((byte)(sbyte)q) : (byte)q;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -168,9 +172,18 @@ public static unsafe class QuantizedKernels
 
     private static void QuantizeSpanPerTensor(ReadOnlySpan<float> src, Span<byte> dst, float scale, int zp, GlacierDataType outType)
     {
+        if (dst.Length < src.Length)
+        {
+            throw new ArgumentException($"Destination span ({dst.Length}) is smaller than source span ({src.Length}).", nameof(dst));
+        }
+        if (scale == 0f || !float.IsFinite(scale))
+        {
+            throw new ArgumentOutOfRangeException(nameof(scale), scale, "Quantization scale must be finite and non-zero.");
+        }
+
         int i = 0;
         int n = src.Length;
-        if (Avx2.IsSupported && n >= 8)
+        if (Avx2.IsSupported && n >= 8 && zp is >= -1_000_000 and <= 1_000_000)
         {
             var vScale = Vector256.Create(scale);
             var vZp = Vector256.Create(zp);
@@ -178,6 +191,9 @@ public static unsafe class QuantizedKernels
             int qMax = outType == GlacierDataType.Int8 ? 127 : 255;
             var vMin = Vector256.Create(qMin);
             var vMax = Vector256.Create(qMax);
+            var vMinF = Vector256.Create((float)qMin - zp - 1f);
+            var vMaxF = Vector256.Create((float)qMax - zp + 1f);
+            var vZeroF = Vector256<float>.Zero;
             Span<int> tmp = stackalloc int[8];
 
             fixed (float* pSrc = src)
@@ -187,6 +203,9 @@ public static unsafe class QuantizedKernels
                 {
                     Vector256<float> vf = Avx.LoadVector256(pSrc + i);
                     Vector256<float> vdiv = Avx.Divide(vf, vScale);
+                    Vector256<float> notNan = Avx.Compare(vdiv, vdiv, FloatComparisonMode.OrderedEqualNonSignaling);
+                    vdiv = Avx.BlendVariable(vZeroF, vdiv, notNan);
+                    vdiv = Avx.Min(Avx.Max(vdiv, vMinF), vMaxF);
                     Vector256<int> vq = Avx.ConvertToVector256Int32(vdiv);
                     vq = Avx2.Add(vq, vZp);
                     vq = Avx2.Min(Avx2.Max(vq, vMin), vMax);
