@@ -574,7 +574,16 @@ public sealed class V2DeepUnitAndBoundaryTests
         g.Nodes.Add(rms);
         g.Outputs.Add(new GlacierValueInfo { Name = "y", DataType = GlacierDataType.Float32, Shape = [2, 4] });
 
-        var backend = new GlacierGpuGraphBackend(GpuBackendPreference.Auto);
+        GlacierGpuGraphBackend backend;
+        try
+        {
+            backend = new GlacierGpuGraphBackend(GpuBackendPreference.Auto);
+        }
+        catch (PlatformNotSupportedException)
+        {
+            // No hardware GPU on this host (e.g. GPU-less CI runner): nothing to dispose-check.
+            return;
+        }
         Assert.True(backend.IsHardwareAvailable);
         using (var session = GraphSession.Compile(g, backend))
         {
