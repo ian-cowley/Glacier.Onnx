@@ -38,3 +38,10 @@ appsettings.Secrets.json
 *.db-shm
 *.sqlite
 *.sqlite3
+
+# Fuzzing & mutation testing local outputs
+fuzz-out/
+fuzz-corpus/
+fuzz-artifacts/
+.tools/
+StrykerOutput/
