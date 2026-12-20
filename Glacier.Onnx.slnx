@@ -11,4 +11,7 @@
   <Folder Name="/benchmarks/">
     <Project Path="benchmarks/Glacier.Onnx.Benchmarks/Glacier.Onnx.Benchmarks.csproj" />
   </Folder>
+  <Folder Name="/fuzz/">
+    <Project Path="fuzz/Glacier.Onnx.Fuzz/Glacier.Onnx.Fuzz.csproj" />
+  </Folder>
 </Solution>
