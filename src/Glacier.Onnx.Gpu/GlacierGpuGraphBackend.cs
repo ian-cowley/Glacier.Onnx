@@ -1,7 +1,8 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.Versioning;
 using Glacier.Gpu.Engines;
 using Glacier.Onnx.Ir;
 using Glacier.Onnx.Runtime;
-using Vortice.Direct3D12;
 
 namespace Glacier.Onnx.Gpu;
 
@@ -17,14 +18,15 @@ public enum GpuBackendPreference
 
 /// <summary>
 /// Hardware-verified multi-vendor GPU <see cref="IGraphSubgraphBackend"/> for <see cref="Glacier.Onnx"/>.
-/// Supports NVIDIA CUDA (PTX/CUBIN), AMD ROCm/HIP (COv5 HSACO), cross-platform Vulkan (SPIR-V),
-/// and Windows hardware DirectML/D3D12 (HLSL DXBC).
+/// Supports NVIDIA CUDA (PTX/CUBIN), AMD ROCm/HIP (COv5 HSACO), Apple Silicon Metal 3/4 (MSL),
+/// cross-platform Vulkan (SPIR-V), and Windows hardware DirectML/D3D12 (HLSL DXBC).
 /// Strictly refuses software fallbacks and never delegates GPU execution silently to CPU.
 /// </summary>
 public sealed class GlacierGpuGraphBackend : IGraphSubgraphBackend, IDisposable
 {
     private readonly CudaKernelExecutor? _cuda;
     private readonly HipKernelExecutor? _hip;
+    private readonly MetalKernelExecutor? _metal;
     private readonly VulkanKernelExecutor? _vulkan;
     private readonly D3D12KernelExecutor? _d3d12;
     private bool _disposed;
@@ -39,8 +41,16 @@ public sealed class GlacierGpuGraphBackend : IGraphSubgraphBackend, IDisposable
         switch (preference)
         {
             case GpuBackendPreference.Metal:
-                throw new PlatformNotSupportedException(
-                    "Apple Metal GPU backend is only supported on macOS Apple Silicon hosts and is unavailable on this platform.");
+                if (!OperatingSystem.IsMacOS())
+                {
+                    throw new PlatformNotSupportedException(
+                        "Apple Metal GPU backend is only supported on macOS Apple Silicon hosts and is unavailable on this platform.");
+                }
+                _metal = MetalKernelExecutor.Create();
+                DeviceKind = GpuBackendDeviceKind.AppleMetal;
+                DeviceName = _metal.DeviceName;
+                Name = $"Glacier.Onnx.Gpu[Metal:{DeviceName}]";
+                return;
 
             case GpuBackendPreference.Cuda:
                 _cuda = new CudaKernelExecutor();
@@ -61,9 +71,9 @@ public sealed class GlacierGpuGraphBackend : IGraphSubgraphBackend, IDisposable
                 {
                     throw new PlatformNotSupportedException("DirectML / D3D12 is only supported on Windows.");
                 }
-                _d3d12 = D3D12KernelExecutor.CreateVerifiedHardware();
+                _d3d12 = CreateD3D12Executor();
                 DeviceKind = GpuBackendDeviceKind.DirectMl;
-                DeviceName = _d3d12.DeviceName;
+                DeviceName = GetD3D12DeviceName(_d3d12);
                 Name = $"Glacier.Onnx.Gpu[DirectML:{DeviceName}]";
                 return;
 
@@ -76,6 +86,15 @@ public sealed class GlacierGpuGraphBackend : IGraphSubgraphBackend, IDisposable
 
             case GpuBackendPreference.Auto:
             {
+                if (OperatingSystem.IsMacOS())
+                {
+                    _metal = MetalKernelExecutor.Create();
+                    DeviceKind = GpuBackendDeviceKind.AppleMetal;
+                    DeviceName = _metal.DeviceName;
+                    Name = $"Glacier.Onnx.Gpu[Metal:{DeviceName}]";
+                    return;
+                }
+
                 var errors = new List<string>();
                 try
                 {
@@ -101,9 +120,9 @@ public sealed class GlacierGpuGraphBackend : IGraphSubgraphBackend, IDisposable
                 {
                     try
                     {
-                        _d3d12 = D3D12KernelExecutor.CreateVerifiedHardware();
+                        _d3d12 = CreateD3D12Executor();
                         DeviceKind = GpuBackendDeviceKind.DirectMl;
-                        DeviceName = _d3d12.DeviceName;
+                        DeviceName = GetD3D12DeviceName(_d3d12);
                         Name = $"Glacier.Onnx.Gpu[DirectML:{DeviceName}]";
                         return;
                     }
@@ -141,9 +160,9 @@ public sealed class GlacierGpuGraphBackend : IGraphSubgraphBackend, IDisposable
             GlacierOpType.Conv or GlacierOpType.DepthwiseConv
                 or GlacierOpType.FusedConvRelu or GlacierOpType.FusedConvRelu6 or GlacierOpType.FusedConvSilu => true,
             GlacierOpType.RMSNormalization => true,
-            GlacierOpType.MatMulNBits => DeviceKind is GpuBackendDeviceKind.NvidiaCuda or GpuBackendDeviceKind.AmdHip or GpuBackendDeviceKind.DirectMl,
+            GlacierOpType.MatMulNBits => DeviceKind is GpuBackendDeviceKind.NvidiaCuda or GpuBackendDeviceKind.AmdHip or GpuBackendDeviceKind.DirectMl or GpuBackendDeviceKind.AppleMetal,
             GlacierOpType.Attention or GlacierOpType.GroupQueryAttention or GlacierOpType.MultiHeadAttention =>
-                DeviceKind is GpuBackendDeviceKind.NvidiaCuda or GpuBackendDeviceKind.AmdHip or GpuBackendDeviceKind.DirectMl,
+                DeviceKind is GpuBackendDeviceKind.NvidiaCuda or GpuBackendDeviceKind.AmdHip or GpuBackendDeviceKind.DirectMl or GpuBackendDeviceKind.AppleMetal,
             _ => false
         };
     }
@@ -577,102 +596,186 @@ public sealed class GlacierGpuGraphBackend : IGraphSubgraphBackend, IDisposable
 
     private DeviceSlotBuffer AllocateDeviceBuffer(int byteLen)
     {
+        if (_metal is not null && OperatingSystem.IsMacOS()) return new DeviceSlotBuffer { Metal = _metal.AllocBytes(byteLen) };
         if (_cuda is not null) return new DeviceSlotBuffer { Ptr = _cuda.AllocBytes((ulong)byteLen) };
         if (_hip is not null) return new DeviceSlotBuffer { Ptr = _hip.AllocBytes((ulong)byteLen) };
-        if (_d3d12 is not null && OperatingSystem.IsWindows()) return new DeviceSlotBuffer { D3D12 = _d3d12.AllocByteBuffer(byteLen) };
+        if (_d3d12 is not null && OperatingSystem.IsWindows()) return new DeviceSlotBuffer { D3D12 = AllocD3D12Buffer(_d3d12, byteLen) };
         return new DeviceSlotBuffer { Vulkan = _vulkan!.AllocFloatBuffer((byteLen + 3) / 4) };
     }
 
     private void UploadFloats(DeviceSlotBuffer slot, ReadOnlySpan<float> data)
     {
-        if (_cuda is not null) _cuda.UploadFloats(slot.Ptr, data);
+        if (_metal is not null && OperatingSystem.IsMacOS()) _metal.UploadFloats(slot.Metal!, data);
+        else if (_cuda is not null) _cuda.UploadFloats(slot.Ptr, data);
         else if (_hip is not null) _hip.UploadFloats(slot.Ptr, data);
-        else if (_d3d12 is not null && OperatingSystem.IsWindows()) _d3d12.UploadFloats(slot.D3D12!, data);
+        else if (_d3d12 is not null && OperatingSystem.IsWindows()) UploadD3D12Floats(_d3d12, slot.D3D12!, data);
         else _vulkan!.UploadFloats(slot.Vulkan!, data);
     }
 
     private void UploadBytes(DeviceSlotBuffer slot, ReadOnlySpan<byte> data)
     {
-        if (_cuda is not null) _cuda.UploadBytes(slot.Ptr, data);
+        if (_metal is not null && OperatingSystem.IsMacOS()) _metal.UploadBytes(slot.Metal!, data);
+        else if (_cuda is not null) _cuda.UploadBytes(slot.Ptr, data);
         else if (_hip is not null) _hip.UploadBytes(slot.Ptr, data);
-        else if (_d3d12 is not null && OperatingSystem.IsWindows()) _d3d12.UploadBytes(slot.D3D12!, data);
+        else if (_d3d12 is not null && OperatingSystem.IsWindows()) UploadD3D12Bytes(_d3d12, slot.D3D12!, data);
     }
 
     private void DownloadFloats(DeviceSlotBuffer slot, Span<float> data)
     {
-        if (_cuda is not null) _cuda.DownloadFloats(slot.Ptr, data);
+        if (_metal is not null && OperatingSystem.IsMacOS()) _metal.DownloadFloats(slot.Metal!, data);
+        else if (_cuda is not null) _cuda.DownloadFloats(slot.Ptr, data);
         else if (_hip is not null) _hip.DownloadFloats(slot.Ptr, data);
-        else if (_d3d12 is not null && OperatingSystem.IsWindows()) _d3d12.DownloadFloats(slot.D3D12!, data);
+        else if (_d3d12 is not null && OperatingSystem.IsWindows()) DownloadD3D12Floats(_d3d12, slot.D3D12!, data);
         else _vulkan!.DownloadFloats(slot.Vulkan!, data);
     }
 
     private void SynchronizeDevice()
     {
-        if (_cuda is not null) _cuda.Synchronize();
+        if (_metal is not null && OperatingSystem.IsMacOS()) _metal.Synchronize();
+        else if (_cuda is not null) _cuda.Synchronize();
         else if (_hip is not null) _hip.Synchronize();
     }
 
     private void LaunchElemBinary(DeviceSlotBuffer a, DeviceSlotBuffer b, DeviceSlotBuffer c, int n, int bLen, int op)
     {
-        if (_cuda is not null) _cuda.LaunchElemBinary(a.Ptr, b.Ptr, c.Ptr, n, bLen, op);
+        if (_metal is not null && OperatingSystem.IsMacOS()) _metal.LaunchElemBinary(a.Metal!, b.Metal!, c.Metal!, n, bLen, op);
+        else if (_cuda is not null) _cuda.LaunchElemBinary(a.Ptr, b.Ptr, c.Ptr, n, bLen, op);
         else if (_hip is not null) _hip.LaunchElemBinary(a.Ptr, b.Ptr, c.Ptr, n, bLen, op);
-        else if (_d3d12 is not null && OperatingSystem.IsWindows()) _d3d12.DispatchElemBinary(a.D3D12!, b.D3D12!, c.D3D12!, n, bLen, op);
+        else if (_d3d12 is not null && OperatingSystem.IsWindows()) DispatchD3D12ElemBinary(_d3d12, a.D3D12!, b.D3D12!, c.D3D12!, n, bLen, op);
         else _vulkan!.DispatchElemBinary(a.Vulkan!, b.Vulkan!, c.Vulkan!, n, bLen, op);
     }
 
     private void LaunchElemUnary(DeviceSlotBuffer x, DeviceSlotBuffer y, int n, int act, float alpha)
     {
-        if (_cuda is not null) _cuda.LaunchElemUnary(x.Ptr, y.Ptr, n, act, alpha);
+        if (_metal is not null && OperatingSystem.IsMacOS()) _metal.LaunchElemUnary(x.Metal!, y.Metal!, n, act, alpha);
+        else if (_cuda is not null) _cuda.LaunchElemUnary(x.Ptr, y.Ptr, n, act, alpha);
         else if (_hip is not null) _hip.LaunchElemUnary(x.Ptr, y.Ptr, n, act, alpha);
-        else if (_d3d12 is not null && OperatingSystem.IsWindows()) _d3d12.DispatchElemUnary(x.D3D12!, y.D3D12!, n, act, alpha);
+        else if (_d3d12 is not null && OperatingSystem.IsWindows()) DispatchD3D12ElemUnary(_d3d12, x.D3D12!, y.D3D12!, n, act, alpha);
         else _vulkan!.DispatchElemUnary(x.Vulkan!, y.Vulkan!, n, act, alpha);
     }
 
     private void LaunchGemm(DeviceSlotBuffer a, DeviceSlotBuffer b, DeviceSlotBuffer bias, DeviceSlotBuffer c, int m, int k, int n, int transA, int transB, float alpha, float beta, int biasLen, int act)
     {
-        if (_cuda is not null) _cuda.LaunchGemm(a.Ptr, b.Ptr, bias.Ptr, c.Ptr, m, k, n, transA, transB, alpha, beta, biasLen, act);
+        if (_metal is not null && OperatingSystem.IsMacOS()) _metal.LaunchGemm(a.Metal!, b.Metal!, bias.Metal!, c.Metal!, m, k, n, transA, transB, alpha, beta, biasLen, act);
+        else if (_cuda is not null) _cuda.LaunchGemm(a.Ptr, b.Ptr, bias.Ptr, c.Ptr, m, k, n, transA, transB, alpha, beta, biasLen, act);
         else if (_hip is not null) _hip.LaunchGemm(a.Ptr, b.Ptr, bias.Ptr, c.Ptr, m, k, n, transA, transB, alpha, beta, biasLen, act);
-        else if (_d3d12 is not null && OperatingSystem.IsWindows()) _d3d12.DispatchGemm(a.D3D12!, b.D3D12!, bias.D3D12!, c.D3D12!, m, k, n, transA, transB, alpha, beta, biasLen, act);
+        else if (_d3d12 is not null && OperatingSystem.IsWindows()) DispatchD3D12Gemm(_d3d12, a.D3D12!, b.D3D12!, bias.D3D12!, c.D3D12!, m, k, n, transA, transB, alpha, beta, biasLen, act);
         else _vulkan!.DispatchGemm(a.Vulkan!, b.Vulkan!, bias.Vulkan!, c.Vulkan!, m, k, n, transA, transB, alpha, beta, biasLen, act);
     }
 
     private void LaunchConv2D(DeviceSlotBuffer x, DeviceSlotBuffer w, DeviceSlotBuffer bias, DeviceSlotBuffer y, int batch, int inC, int inH, int inW, int outC, int kH, int kW, int outH, int outW, int sH, int sW, int pT, int pL, int dH, int dW, int groups, int hasBias, int act)
     {
-        if (_cuda is not null) _cuda.LaunchConv2D(x.Ptr, w.Ptr, bias.Ptr, y.Ptr, batch, inC, inH, inW, outC, kH, kW, outH, outW, sH, sW, pT, pL, dH, dW, groups, hasBias, act);
+        if (_metal is not null && OperatingSystem.IsMacOS()) _metal.LaunchConv2D(x.Metal!, w.Metal!, bias.Metal!, y.Metal!, batch, inC, inH, inW, outC, kH, kW, outH, outW, sH, sW, pT, pL, dH, dW, groups, hasBias, act);
+        else if (_cuda is not null) _cuda.LaunchConv2D(x.Ptr, w.Ptr, bias.Ptr, y.Ptr, batch, inC, inH, inW, outC, kH, kW, outH, outW, sH, sW, pT, pL, dH, dW, groups, hasBias, act);
         else if (_hip is not null) _hip.LaunchConv2D(x.Ptr, w.Ptr, bias.Ptr, y.Ptr, batch, inC, inH, inW, outC, kH, kW, outH, outW, sH, sW, pT, pL, dH, dW, groups, hasBias, act);
-        else if (_d3d12 is not null && OperatingSystem.IsWindows()) _d3d12.DispatchConv2D(x.D3D12!, w.D3D12!, bias.D3D12!, y.D3D12!, batch, inC, inH, inW, outC, kH, kW, outH, outW, sH, sW, pT, pL, dH, dW, groups, hasBias, act);
+        else if (_d3d12 is not null && OperatingSystem.IsWindows()) DispatchD3D12Conv2D(_d3d12, x.D3D12!, w.D3D12!, bias.D3D12!, y.D3D12!, batch, inC, inH, inW, outC, kH, kW, outH, outW, sH, sW, pT, pL, dH, dW, groups, hasBias, act);
         else _vulkan!.DispatchConv2D(x.Vulkan!, w.Vulkan!, bias.Vulkan!, y.Vulkan!, batch, inC, inH, inW, outC, kH, kW, outH, outW, sH, sW, pT, pL, dH, dW, groups, hasBias, act);
     }
 
     private void LaunchRmsNorm(DeviceSlotBuffer x, DeviceSlotBuffer s, DeviceSlotBuffer y, int outer, int normSize, int scaleLen, float eps)
     {
-        if (_cuda is not null) _cuda.LaunchRmsNorm(x.Ptr, s.Ptr, y.Ptr, outer, normSize, scaleLen, eps);
+        if (_metal is not null && OperatingSystem.IsMacOS()) _metal.LaunchRmsNorm(x.Metal!, s.Metal!, y.Metal!, outer, normSize, scaleLen, eps);
+        else if (_cuda is not null) _cuda.LaunchRmsNorm(x.Ptr, s.Ptr, y.Ptr, outer, normSize, scaleLen, eps);
         else if (_hip is not null) _hip.LaunchRmsNorm(x.Ptr, s.Ptr, y.Ptr, outer, normSize, scaleLen, eps);
-        else if (_d3d12 is not null && OperatingSystem.IsWindows()) _d3d12.DispatchRmsNorm(x.D3D12!, s.D3D12!, y.D3D12!, outer, normSize, scaleLen, eps);
+        else if (_d3d12 is not null && OperatingSystem.IsWindows()) DispatchD3D12RmsNorm(_d3d12, x.D3D12!, s.D3D12!, y.D3D12!, outer, normSize, scaleLen, eps);
         else _vulkan!.DispatchRmsNorm(x.Vulkan!, s.Vulkan!, y.Vulkan!, outer, normSize, scaleLen, eps);
     }
 
     private void LaunchMatMul4Bit(DeviceSlotBuffer a, DeviceSlotBuffer b, DeviceSlotBuffer s, DeviceSlotBuffer c, int m, int k, int n, int bs, int blocksPerCol, int blobBytes)
     {
-        if (_cuda is not null) _cuda.LaunchMatMul4Bit(a.Ptr, b.Ptr, s.Ptr, c.Ptr, m, k, n, bs, blocksPerCol, blobBytes);
+        if (_metal is not null && OperatingSystem.IsMacOS()) _metal.LaunchMatMul4Bit(a.Metal!, b.Metal!, s.Metal!, c.Metal!, m, k, n, bs, blocksPerCol, blobBytes);
+        else if (_cuda is not null) _cuda.LaunchMatMul4Bit(a.Ptr, b.Ptr, s.Ptr, c.Ptr, m, k, n, bs, blocksPerCol, blobBytes);
         else if (_hip is not null) _hip.LaunchMatMul4Bit(a.Ptr, b.Ptr, s.Ptr, c.Ptr, m, k, n, bs, blocksPerCol, blobBytes);
-        else if (_d3d12 is not null && OperatingSystem.IsWindows()) _d3d12.DispatchMatMul4Bit(a.D3D12!, b.D3D12!, s.D3D12!, c.D3D12!, m, k, n, bs, blocksPerCol, blobBytes);
+        else if (_d3d12 is not null && OperatingSystem.IsWindows()) DispatchD3D12MatMul4Bit(_d3d12, a.D3D12!, b.D3D12!, s.D3D12!, c.D3D12!, m, k, n, bs, blocksPerCol, blobBytes);
     }
 
     private void LaunchAttentionSdpa(DeviceSlotBuffer q, DeviceSlotBuffer k, DeviceSlotBuffer v, DeviceSlotBuffer o, int batch, int qHeads, int kvHeads, int qSeq, int kSeq, int headDim, float scale, int isCausal)
     {
-        if (_cuda is not null) _cuda.LaunchAttentionSdpa(q.Ptr, k.Ptr, v.Ptr, o.Ptr, batch, qHeads, kvHeads, qSeq, kSeq, headDim, scale, isCausal);
+        if (_metal is not null && OperatingSystem.IsMacOS()) _metal.LaunchAttentionSdpa(q.Metal!, k.Metal!, v.Metal!, o.Metal!, batch, qHeads, kvHeads, qSeq, kSeq, headDim, scale, isCausal);
+        else if (_cuda is not null) _cuda.LaunchAttentionSdpa(q.Ptr, k.Ptr, v.Ptr, o.Ptr, batch, qHeads, kvHeads, qSeq, kSeq, headDim, scale, isCausal);
         else if (_hip is not null) _hip.LaunchAttentionSdpa(q.Ptr, k.Ptr, v.Ptr, o.Ptr, batch, qHeads, kvHeads, qSeq, kSeq, headDim, scale, isCausal);
-        else if (_d3d12 is not null && OperatingSystem.IsWindows()) _d3d12.DispatchAttentionSdpa(q.D3D12!, k.D3D12!, v.D3D12!, o.D3D12!, batch, qHeads, kvHeads, qSeq, kSeq, headDim, scale, isCausal);
+        else if (_d3d12 is not null && OperatingSystem.IsWindows()) DispatchD3D12AttentionSdpa(_d3d12, q.D3D12!, k.D3D12!, v.D3D12!, o.D3D12!, batch, qHeads, kvHeads, qSeq, kSeq, headDim, scale, isCausal);
     }
 
     private void FreeSlot(DeviceSlotBuffer slot)
     {
-        if (_cuda is not null && slot.Ptr != IntPtr.Zero) _cuda.Free(slot.Ptr);
+        if (_metal is not null && OperatingSystem.IsMacOS() && slot.Metal is not null) _metal.FreeBuffer(slot.Metal);
+        else if (_cuda is not null && slot.Ptr != IntPtr.Zero) _cuda.Free(slot.Ptr);
         else if (_hip is not null && slot.Ptr != IntPtr.Zero) _hip.Free(slot.Ptr);
-        slot.D3D12?.Dispose();
+        if (OperatingSystem.IsWindows() && slot.D3D12 is not null) DisposeD3D12Buffer(slot.D3D12);
         slot.Vulkan?.Dispose();
     }
+
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static D3D12KernelExecutor CreateD3D12Executor() => D3D12KernelExecutor.CreateVerifiedHardware();
+
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string GetD3D12DeviceName(D3D12KernelExecutor d3d12) => d3d12.DeviceName;
+
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static object AllocD3D12Buffer(D3D12KernelExecutor d3d12, int byteLen) => d3d12.AllocByteBuffer(byteLen);
+
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UploadD3D12Floats(D3D12KernelExecutor d3d12, object buf, ReadOnlySpan<float> data)
+        => d3d12.UploadFloats((Vortice.Direct3D12.ID3D12Resource)buf, data);
+
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UploadD3D12Bytes(D3D12KernelExecutor d3d12, object buf, ReadOnlySpan<byte> data)
+        => d3d12.UploadBytes((Vortice.Direct3D12.ID3D12Resource)buf, data);
+
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DownloadD3D12Floats(D3D12KernelExecutor d3d12, object buf, Span<float> data)
+        => d3d12.DownloadFloats((Vortice.Direct3D12.ID3D12Resource)buf, data);
+
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DispatchD3D12ElemBinary(D3D12KernelExecutor d3d12, object a, object b, object c, int n, int bLen, int op)
+        => d3d12.DispatchElemBinary((Vortice.Direct3D12.ID3D12Resource)a, (Vortice.Direct3D12.ID3D12Resource)b, (Vortice.Direct3D12.ID3D12Resource)c, n, bLen, op);
+
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DispatchD3D12ElemUnary(D3D12KernelExecutor d3d12, object x, object y, int n, int act, float alpha)
+        => d3d12.DispatchElemUnary((Vortice.Direct3D12.ID3D12Resource)x, (Vortice.Direct3D12.ID3D12Resource)y, n, act, alpha);
+
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DispatchD3D12Gemm(D3D12KernelExecutor d3d12, object a, object b, object bias, object c, int m, int k, int n, int transA, int transB, float alpha, float beta, int biasLen, int act)
+        => d3d12.DispatchGemm((Vortice.Direct3D12.ID3D12Resource)a, (Vortice.Direct3D12.ID3D12Resource)b, (Vortice.Direct3D12.ID3D12Resource)bias, (Vortice.Direct3D12.ID3D12Resource)c, m, k, n, transA, transB, alpha, beta, biasLen, act);
+
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DispatchD3D12Conv2D(D3D12KernelExecutor d3d12, object x, object w, object bias, object y, int batch, int inC, int inH, int inW, int outC, int kH, int kW, int outH, int outW, int sH, int sW, int pT, int pL, int dH, int dW, int groups, int hasBias, int act)
+        => d3d12.DispatchConv2D((Vortice.Direct3D12.ID3D12Resource)x, (Vortice.Direct3D12.ID3D12Resource)w, (Vortice.Direct3D12.ID3D12Resource)bias, (Vortice.Direct3D12.ID3D12Resource)y, batch, inC, inH, inW, outC, kH, kW, outH, outW, sH, sW, pT, pL, dH, dW, groups, hasBias, act);
+
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DispatchD3D12RmsNorm(D3D12KernelExecutor d3d12, object x, object s, object y, int outer, int normSize, int scaleLen, float eps)
+        => d3d12.DispatchRmsNorm((Vortice.Direct3D12.ID3D12Resource)x, (Vortice.Direct3D12.ID3D12Resource)s, (Vortice.Direct3D12.ID3D12Resource)y, outer, normSize, scaleLen, eps);
+
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DispatchD3D12MatMul4Bit(D3D12KernelExecutor d3d12, object a, object b, object s, object c, int m, int k, int n, int bs, int blocksPerCol, int blobBytes)
+        => d3d12.DispatchMatMul4Bit((Vortice.Direct3D12.ID3D12Resource)a, (Vortice.Direct3D12.ID3D12Resource)b, (Vortice.Direct3D12.ID3D12Resource)s, (Vortice.Direct3D12.ID3D12Resource)c, m, k, n, bs, blocksPerCol, blobBytes);
+
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DispatchD3D12AttentionSdpa(D3D12KernelExecutor d3d12, object q, object k, object v, object o, int batch, int qHeads, int kvHeads, int qSeq, int kSeq, int headDim, float scale, int isCausal)
+        => d3d12.DispatchAttentionSdpa((Vortice.Direct3D12.ID3D12Resource)q, (Vortice.Direct3D12.ID3D12Resource)k, (Vortice.Direct3D12.ID3D12Resource)v, (Vortice.Direct3D12.ID3D12Resource)o, batch, qHeads, kvHeads, qSeq, kSeq, headDim, scale, isCausal);
+
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DisposeD3D12Buffer(object buf)
+        => ((Vortice.Direct3D12.ID3D12Resource)buf).Dispose();
+
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DisposeD3D12Executor(D3D12KernelExecutor d3d12) => d3d12.Dispose();
 
     private static long Prod(long[] shape)
     {
@@ -685,16 +788,18 @@ public sealed class GlacierGpuGraphBackend : IGraphSubgraphBackend, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        if (OperatingSystem.IsMacOS()) _metal?.Dispose();
         _cuda?.Dispose();
         _hip?.Dispose();
-        if (OperatingSystem.IsWindows()) _d3d12?.Dispose();
+        if (OperatingSystem.IsWindows() && _d3d12 is not null) DisposeD3D12Executor(_d3d12);
         _vulkan?.Dispose();
     }
 
     private sealed class DeviceSlotBuffer
     {
         public IntPtr Ptr;
-        public ID3D12Resource? D3D12;
+        public MetalDeviceBuffer? Metal;
+        public object? D3D12;
         public VulkanDeviceBuffer? Vulkan;
     }
 
