@@ -182,10 +182,7 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
         buffer.Handle = IntPtr.Zero;
         buffer.Contents = IntPtr.Zero;
         buffer.ByteLength = 0;
-        if (!_disposed)
-        {
-            _rt.ReleaseObject(h);
-        }
+        _rt.ReleaseObject(h);
     }
 
     public void UploadFloats(MetalDeviceBuffer dst, ReadOnlySpan<float> src)
@@ -251,25 +248,36 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void SynchronizeMacOS()
     {
-        if (_activeCmdBuf == IntPtr.Zero) return;
-
-        if (_activeEncoder != IntPtr.Zero)
-        {
-            _rt.EndEncoding(_activeEncoder);
-            _rt.ReleaseObject(_activeEncoder);
-            _activeEncoder = IntPtr.Zero;
-        }
-
+        IntPtr enc = _activeEncoder;
         IntPtr cb = _activeCmdBuf;
+        _activeEncoder = IntPtr.Zero;
         _activeCmdBuf = IntPtr.Zero;
+
+        if (cb == IntPtr.Zero && enc == IntPtr.Zero) return;
+
         try
         {
-            _rt.Commit(cb);
-            _rt.WaitUntilCompleted(cb);
+            if (enc != IntPtr.Zero)
+            {
+                _rt.EndEncoding(enc);
+            }
+
+            if (cb != IntPtr.Zero)
+            {
+                _rt.Commit(cb);
+                _rt.WaitUntilCompleted(cb);
+            }
         }
         finally
         {
-            _rt.ReleaseObject(cb);
+            try
+            {
+                ReleaseIfNonZero(enc);
+            }
+            finally
+            {
+                ReleaseIfNonZero(cb);
+            }
         }
     }
 
@@ -485,23 +493,43 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
         if (_disposed) return;
         _disposed = true;
 
+        IntPtr enc = _activeEncoder;
+        IntPtr cb = _activeCmdBuf;
+        _activeEncoder = IntPtr.Zero;
+        _activeCmdBuf = IntPtr.Zero;
+
         try
         {
-            if (_activeEncoder != IntPtr.Zero)
+            if (enc != IntPtr.Zero)
             {
-                _rt.EndEncoding(_activeEncoder);
-                _rt.ReleaseObject(_activeEncoder);
-                _activeEncoder = IntPtr.Zero;
-            }
-            if (_activeCmdBuf != IntPtr.Zero)
-            {
-                _rt.ReleaseObject(_activeCmdBuf);
-                _activeCmdBuf = IntPtr.Zero;
+                _rt.EndEncoding(enc);
             }
         }
         catch
         {
-            // Ignore errors during teardown.
+            // Ignore EndEncoding errors during teardown.
+        }
+        finally
+        {
+            try
+            {
+                ReleaseIfNonZero(enc);
+            }
+            catch
+            {
+                // Ignore errors during teardown.
+            }
+            finally
+            {
+                try
+                {
+                    ReleaseIfNonZero(cb);
+                }
+                catch
+                {
+                    // Ignore errors during teardown.
+                }
+            }
         }
 
         ReleaseIfNonZero(_psoMatMul4Bit);
@@ -741,7 +769,7 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
             uint3 gid [[thread_position_in_grid]])
         {
             int idx = (int)gid.x;
-            if (idx >= p.n) return;
+            if (idx >= p.n || p.bLen <= 0) return;
             float av = a[idx];
             float bv = p.bLen == 1 ? b[0] : b[idx % p.bLen];
             if (p.op == 0) c[idx] = av + bv;
@@ -829,15 +857,14 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
             int ow = (int)(tgId.x * tpg.x + tid.x);
             int oh = (int)(tgId.y * tpg.y + tid.y);
             int nc = (int)tgId.z;
-            if (ow >= p.outW || oh >= p.outH) return;
+            if (ow >= p.outW || oh >= p.outH || p.outC <= 0 || p.groups <= 0 || p.groups > p.outC) return;
 
             int oc = nc % p.outC;
             int ni = nc / p.outC;
             if (ni >= p.batch) return;
 
-            int groups = p.groups > 0 ? p.groups : 1;
-            int outCPerG = p.outC / groups;
-            int inCPerG = p.inC / groups;
+            int outCPerG = p.outC / p.groups;
+            int inCPerG = p.inC / p.groups;
             int g = oc / outCPerG;
             int inCStart = g * inCPerG;
 
@@ -873,7 +900,7 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
             uint numSg [[simdgroups_per_threadgroup]])
         {
             int row = (int)tgId.x;
-            if (row >= p.outer) return;
+            if (row >= p.outer || p.normSize <= 0 || p.scaleLen <= 0) return;
 
             threadgroup float sSimd[32];
             int baseOff = row * p.normSize;
@@ -909,10 +936,13 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
             constant AttentionParams& p [[buffer(4)]],
             uint3 tgId [[threadgroup_position_in_grid]],
             uint3 tid [[thread_position_in_threadgroup]],
+            uint3 tpg [[threads_per_threadgroup]],
             uint lane [[thread_index_in_simdgroup]],
             uint sg [[simdgroup_index_in_threadgroup]],
             uint numSg [[simdgroups_per_threadgroup]])
         {
+            if (p.batch <= 0 || p.qHeads <= 0 || p.qSeq <= 0 || p.headDim <= 0) return;
+
             int qs = (int)tgId.x;
             int bh = (int)tgId.y;
             int qh = bh % p.qHeads;
@@ -926,45 +956,97 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
             int qOff = ((b * p.qHeads + qh) * p.qSeq + qs) * p.headDim;
             int kvBase = (b * kvHeads + kvh) * p.kSeq * p.headDim;
 
-            int d = (int)tid.x;
-            float qVal = d < p.headDim ? q[qOff + d] : 0.0f;
-
-            float rowMax = -INFINITY;
-            float rowSum = 0.0f;
-            float acc = 0.0f;
-
             threadgroup float sSimd[32];
             int limit = p.isCausal != 0 ? (qs + 1 < p.kSeq ? qs + 1 : p.kSeq) : p.kSeq;
+            int stride = (int)tpg.x;
+            int chunks = (p.headDim + stride - 1) / stride;
 
-            for (int ks = 0; ks < limit; ks++) {
-                int kOff = kvBase + ks * p.headDim;
-                float partial = d < p.headDim ? (qVal * k[kOff + d]) : 0.0f;
-                float sgSum = simd_sum(partial);
-                if (lane == 0) {
-                    sSimd[sg] = sgSum;
+            if (chunks <= 8) {
+                float rowMax = -INFINITY;
+                float rowSum = 0.0f;
+                float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+
+                for (int ks = 0; ks < limit; ks++) {
+                    int kOff = kvBase + ks * p.headDim;
+                    float partial = 0.0f;
+                    for (int d = (int)tid.x; d < p.headDim; d += stride) {
+                        partial = fma(q[qOff + d], k[kOff + d], partial);
+                    }
+                    float sgSum = simd_sum(partial);
+                    if (lane == 0) {
+                        sSimd[sg] = sgSum;
+                    }
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+                    float dot = 0.0f;
+                    for (uint s = 0; s < numSg; s++) {
+                        dot += sSimd[s];
+                    }
+
+                    float score = dot * p.scale;
+                    float newMax = max(rowMax, score);
+                    float alpha = (rowMax == -INFINITY) ? 0.0f : exp(rowMax - newMax);
+                    float pr = (score == -INFINITY) ? 0.0f : exp(score - newMax);
+
+                    for (int c = 0; c < chunks; c++) {
+                        int d = (int)tid.x + c * stride;
+                        if (d < p.headDim) {
+                            acc[c] = acc[c] * alpha + pr * v[kOff + d];
+                        }
+                    }
+                    rowSum = rowSum * alpha + pr;
+                    rowMax = newMax;
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
                 }
-                threadgroup_barrier(mem_flags::mem_threadgroup);
 
-                float dot = 0.0f;
-                for (uint s = 0; s < numSg; s++) {
-                    dot += sSimd[s];
+                for (int c = 0; c < chunks; c++) {
+                    int d = (int)tid.x + c * stride;
+                    if (d < p.headDim) {
+                        out[qOff + d] = rowSum > 0.0f ? acc[c] / rowSum : 0.0f;
+                    }
                 }
+            } else {
+                // Arbitrary headDim > 8 * tpg.x (> 2048) tiled streaming fallback; threadgroup memory stays 128 B.
+                for (int tileBase = 0; tileBase < p.headDim; tileBase += stride) {
+                    int outD = tileBase + (int)tid.x;
+                    float rowMax = -INFINITY;
+                    float rowSum = 0.0f;
+                    float acc = 0.0f;
 
-                float score = dot * p.scale;
-                float newMax = max(rowMax, score);
-                float alpha = (ks == 0) ? 0.0f : exp(rowMax - newMax);
-                float pr = exp(score - newMax);
+                    for (int ks = 0; ks < limit; ks++) {
+                        int kOff = kvBase + ks * p.headDim;
+                        float partial = 0.0f;
+                        for (int d = (int)tid.x; d < p.headDim; d += stride) {
+                            partial = fma(q[qOff + d], k[kOff + d], partial);
+                        }
+                        float sgSum = simd_sum(partial);
+                        if (lane == 0) {
+                            sSimd[sg] = sgSum;
+                        }
+                        threadgroup_barrier(mem_flags::mem_threadgroup);
 
-                if (d < p.headDim) {
-                    acc = acc * alpha + pr * v[kOff + d];
+                        float dot = 0.0f;
+                        for (uint s = 0; s < numSg; s++) {
+                            dot += sSimd[s];
+                        }
+
+                        float score = dot * p.scale;
+                        float newMax = max(rowMax, score);
+                        float alpha = (rowMax == -INFINITY) ? 0.0f : exp(rowMax - newMax);
+                        float pr = (score == -INFINITY) ? 0.0f : exp(score - newMax);
+
+                        if (outD < p.headDim) {
+                            acc = acc * alpha + pr * v[kOff + outD];
+                        }
+                        rowSum = rowSum * alpha + pr;
+                        rowMax = newMax;
+                        threadgroup_barrier(mem_flags::mem_threadgroup);
+                    }
+
+                    if (outD < p.headDim) {
+                        out[qOff + outD] = rowSum > 0.0f ? acc / rowSum : 0.0f;
+                    }
                 }
-                rowSum = rowSum * alpha + pr;
-                rowMax = newMax;
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-            }
-
-            if (d < p.headDim) {
-                out[qOff + d] = rowSum > 0.0f ? acc / rowSum : 0.0f;
             }
         }
 

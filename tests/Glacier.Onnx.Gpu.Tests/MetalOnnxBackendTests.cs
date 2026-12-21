@@ -395,6 +395,19 @@ public sealed class MetalOnnxBackendTests(ITestOutputHelper output)
     [Trait("Hardware", "Metal")]
     public void Metal_Kernel_AttentionSdpa_Parity()
     {
+        RunAttentionSdpaParityTest("onnx_attention_sdpa", batch: 2, qHeads: 4, kvHeads: 2, qSeq: 12, kSeq: 12, headDim: 128);
+    }
+
+    [Fact]
+    [Trait("Hardware", "Metal")]
+    public void Metal_Kernel_AttentionSdpa_HeadDim320_Parity()
+    {
+        // headDim=320 > 256 exercises multi-stride Q*K dot reduction and multi-chunk V accumulation with zero truncation.
+        RunAttentionSdpaParityTest("onnx_attention_sdpa_hd320", batch: 1, qHeads: 2, kvHeads: 1, qSeq: 6, kSeq: 6, headDim: 320);
+    }
+
+    private void RunAttentionSdpaParityTest(string label, int batch, int qHeads, int kvHeads, int qSeq, int kSeq, int headDim)
+    {
         if (!OperatingSystem.IsMacOS())
         {
             output.WriteLine("[SKIP] Metal hardware test requires macOS Apple Silicon.");
@@ -402,7 +415,6 @@ public sealed class MetalOnnxBackendTests(ITestOutputHelper output)
         }
 
         using var exec = MetalKernelExecutor.Create();
-        const int batch = 2, qHeads = 4, kvHeads = 2, qSeq = 12, kSeq = 12, headDim = 128;
         float scale = 1f / MathF.Sqrt(headDim);
 
         float[] q = Enumerable.Range(0, batch * qHeads * qSeq * headDim).Select(i => MathF.Sin(i * 0.031f)).ToArray();
@@ -465,7 +477,7 @@ public sealed class MetalOnnxBackendTests(ITestOutputHelper output)
             exec.Synchronize();
             exec.DownloadFloats(bufO, actual);
 
-            AssertAndLogParity("onnx_attention_sdpa", expected, actual, maxAllowedAbs: 1e-4f);
+            AssertAndLogParity(label, expected, actual, maxAllowedAbs: 1e-4f);
         }
         finally
         {
