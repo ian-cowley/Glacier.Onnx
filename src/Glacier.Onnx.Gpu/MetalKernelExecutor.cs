@@ -37,8 +37,10 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
     private readonly IntPtr _psoElemUnary;
     private readonly IntPtr _psoGemm;
     private readonly IntPtr _psoConv2D;
+    private readonly IntPtr _psoConv2DSimdgroup;
     private readonly IntPtr _psoRmsNorm;
     private readonly IntPtr _psoAttentionSdpa;
+    private readonly IntPtr _psoAttentionSdpaSimdgroup;
     private readonly IntPtr _psoMatMul4Bit;
 
     private IntPtr _activeCmdBuf;
@@ -104,8 +106,10 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
             _psoElemUnary = CreatePipeline("onnx_elem_unary");
             _psoGemm = CreatePipeline("onnx_gemm");
             _psoConv2D = CreatePipeline("onnx_conv2d");
+            _psoConv2DSimdgroup = CreatePipeline("onnx_conv2d_simdgroup");
             _psoRmsNorm = CreatePipeline("onnx_rmsnorm");
             _psoAttentionSdpa = CreatePipeline("onnx_attention_sdpa");
+            _psoAttentionSdpaSimdgroup = CreatePipeline("onnx_attention_sdpa_simdgroup");
             _psoMatMul4Bit = CreatePipeline("onnx_matmul_4bit");
 
             ThreadExecutionWidth = _rt.GetThreadExecutionWidth(_psoRmsNorm);
@@ -359,9 +363,9 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
         _rt.SetBuffer(enc, bias.Handle, 0, 2);
         _rt.SetBuffer(enc, c.Handle, 0, 3);
         _rt.SetBytes(enc, MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref p, 1)), 4);
-        uint gx = (uint)((n + 15) / 16);
-        uint gy = (uint)((m + 15) / 16);
-        _rt.DispatchThreadgroups(enc, new MTLSize(gx, gy, 1), new MTLSize(16, 16, 1));
+        uint gx = (uint)((n + 31) / 32);
+        uint gy = (uint)((m + 31) / 32);
+        _rt.DispatchThreadgroups(enc, new MTLSize(gx, gy, 1), new MTLSize(128, 1, 1));
     }
 
     public void LaunchConv2D(
@@ -393,16 +397,34 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
             outC, kH, kW, outH, outW,
             sH, sW, pT, pL, dH, dW,
             groups, hasBias, act, 0, 0);
+        bool useIm2ColSg = groups == 1 && outC >= 16 && (long)batch * outH * outW >= 16;
+        if (useIm2ColSg)
+        {
+            _rt.SetComputePipelineState(enc, _psoConv2DSimdgroup);
+            _rt.SetBuffer(enc, x.Handle, 0, 0);
+            _rt.SetBuffer(enc, w.Handle, 0, 1);
+            _rt.SetBuffer(enc, bias.Handle, 0, 2);
+            _rt.SetBuffer(enc, y.Handle, 0, 3);
+            _rt.SetBytes(enc, MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref p, 1)), 4);
+            uint totalM = (uint)(batch * outH * outW);
+            uint gx = (uint)((outC + 31) / 32);
+            uint gy = (uint)((totalM + 31) / 32);
+            _rt.DispatchThreadgroups(enc, new MTLSize(gx, gy, 1), new MTLSize(128, 1, 1));
+            return;
+        }
+
         _rt.SetComputePipelineState(enc, _psoConv2D);
         _rt.SetBuffer(enc, x.Handle, 0, 0);
         _rt.SetBuffer(enc, w.Handle, 0, 1);
         _rt.SetBuffer(enc, bias.Handle, 0, 2);
         _rt.SetBuffer(enc, y.Handle, 0, 3);
         _rt.SetBytes(enc, MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref p, 1)), 4);
-        uint gx = (uint)((outW + 15) / 16);
-        uint gy = (uint)((outH + 15) / 16);
-        uint gz = (uint)(batch * outC);
-        _rt.DispatchThreadgroups(enc, new MTLSize(gx, gy, gz), new MTLSize(16, 16, 1));
+        {
+            uint gx = (uint)((outW + 15) / 16);
+            uint gy = (uint)((outH + 15) / 16);
+            uint gz = (uint)(batch * outC);
+            _rt.DispatchThreadgroups(enc, new MTLSize(gx, gy, gz), new MTLSize(16, 16, 1));
+        }
     }
 
     public void LaunchRmsNorm(MetalDeviceBuffer x, MetalDeviceBuffer scale, MetalDeviceBuffer y, int outer, int normSize, int scaleLen, float eps)
@@ -442,9 +464,22 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
         float scale, int isCausal)
     {
         IntPtr enc = EnsureEncoder();
+        var p = new AttentionParams(batch, qHeads, kvHeads, qSeq, kSeq, headDim, scale, isCausal);
+        if (headDim <= 128 && (headDim & 7) == 0 && kSeq >= 16)
+        {
+            _rt.SetComputePipelineState(enc, _psoAttentionSdpaSimdgroup);
+            _rt.SetBuffer(enc, q.Handle, 0, 0);
+            _rt.SetBuffer(enc, k.Handle, 0, 1);
+            _rt.SetBuffer(enc, v.Handle, 0, 2);
+            _rt.SetBuffer(enc, output.Handle, 0, 3);
+            _rt.SetBytes(enc, MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref p, 1)), 4);
+            uint gx = (uint)((qSeq + 31) / 32);
+            _rt.DispatchThreadgroups(enc, new MTLSize(gx, (uint)(batch * qHeads), 1), new MTLSize(128, 1, 1));
+            return;
+        }
+
         int threads = 32;
         while (threads < headDim && threads < 256) threads <<= 1;
-        var p = new AttentionParams(batch, qHeads, kvHeads, qSeq, kSeq, headDim, scale, isCausal);
         _rt.SetComputePipelineState(enc, _psoAttentionSdpa);
         _rt.SetBuffer(enc, q.Handle, 0, 0);
         _rt.SetBuffer(enc, k.Handle, 0, 1);
@@ -533,8 +568,10 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
         }
 
         ReleaseIfNonZero(_psoMatMul4Bit);
+        ReleaseIfNonZero(_psoAttentionSdpaSimdgroup);
         ReleaseIfNonZero(_psoAttentionSdpa);
         ReleaseIfNonZero(_psoRmsNorm);
+        ReleaseIfNonZero(_psoConv2DSimdgroup);
         ReleaseIfNonZero(_psoConv2D);
         ReleaseIfNonZero(_psoGemm);
         ReleaseIfNonZero(_psoElemUnary);
@@ -659,6 +696,7 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
     internal const string MslKernelSource = """
         #include <metal_stdlib>
         #include <metal_simdgroup>
+        #include <metal_simdgroup_matrix>
         using namespace metal;
 
         static inline float erf_approx(float x) {
@@ -794,6 +832,7 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
             y[idx] = apply_act(v, p.act);
         }
 
+        // 32x32 tiled simdgroup_matrix<float, 8, 8> ONNX GEMM (128 threads = 4 simdgroups, acc[2][2], 5,888 B TG memory).
         kernel void onnx_gemm(
             device const float* a [[buffer(0)]],
             device const float* b [[buffer(1)]],
@@ -801,46 +840,224 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
             device float* c [[buffer(3)]],
             constant GemmParams& p [[buffer(4)]],
             uint3 tgId [[threadgroup_position_in_grid]],
-            uint3 tid [[thread_position_in_threadgroup]])
+            uint tidLinear [[thread_index_in_threadgroup]],
+            uint simdId [[simdgroup_index_in_threadgroup]])
         {
-            threadgroup float tileA[16][16];
-            threadgroup float tileB[16][16];
+            constexpr uint BM = 32u;
+            constexpr uint BN = 32u;
+            constexpr uint BK = 16u;
+            constexpr uint SA_STRIDE = 20u;
+            constexpr uint SB_STRIDE = 36u;
+            threadgroup float tileA[BM * SA_STRIDE];
+            threadgroup float tileB[BK * SB_STRIDE];
+            threadgroup float tileOut[4u * 64u];
 
-            int row = (int)(tgId.y * 16 + tid.y);
-            int col = (int)(tgId.x * 16 + tid.x);
+            uint blockRow = tgId.y * BM;
+            uint blockCol = tgId.x * BN;
+            uint sgRow = (simdId >> 1) * 16u;
+            uint sgCol = (simdId & 1u) * 16u;
 
-            float acc = 0.0f;
-            int tiles = (p.k + 15) / 16;
-            for (int t = 0; t < tiles; t++) {
-                int aCol = t * 16 + (int)tid.x;
-                int bRow = t * 16 + (int)tid.y;
+            simdgroup_matrix<float, 8, 8> acc[2][2];
+            for (uint ti = 0; ti < 2u; ++ti)
+                for (uint tj = 0; tj < 2u; ++tj)
+                    acc[ti][tj] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
 
-                if (row < p.m && aCol < p.k) {
-                    tileA[tid.y][tid.x] = p.transA != 0 ? a[aCol * p.m + row] : a[row * p.k + aCol];
+            int m = p.m, k = p.k, n = p.n;
+            bool fastAB = (p.transA == 0) && (p.transB == 0) &&
+                          (int(blockRow + BM) <= m) && (int(blockCol + BN) <= n) &&
+                          ((k & 3) == 0) && ((n & 3) == 0);
+
+            for (int kBase = 0; kBase < k; kBase += int(BK)) {
+                if (fastAB && kBase + int(BK) <= k) {
+                    uint rA = tidLinear >> 2;
+                    uint cA = (tidLinear & 3u) << 2;
+                    float4 va = *(device const float4*)(a + ulong(int(blockRow + rA)) * uint(k) + uint(kBase) + cA);
+                    threadgroup float* da = tileA + rA * SA_STRIDE + cA;
+                    da[0] = va.x; da[1] = va.y; da[2] = va.z; da[3] = va.w;
+
+                    uint rB = tidLinear >> 3;
+                    uint cB = (tidLinear & 7u) << 2;
+                    float4 vb = *(device const float4*)(b + ulong(uint(kBase) + rB) * uint(n) + blockCol + cB);
+                    threadgroup float* db = tileB + rB * SB_STRIDE + cB;
+                    db[0] = vb.x; db[1] = vb.y; db[2] = vb.z; db[3] = vb.w;
                 } else {
-                    tileA[tid.y][tid.x] = 0.0f;
-                }
-
-                if (bRow < p.k && col < p.n) {
-                    tileB[tid.y][tid.x] = p.transB != 0 ? b[col * p.k + bRow] : b[bRow * p.n + col];
-                } else {
-                    tileB[tid.y][tid.x] = 0.0f;
+                    for (uint idx = tidLinear; idx < BM * BK; idx += 128u) {
+                        uint rA = idx >> 4;
+                        uint cA = idx & 15u;
+                        int gr = int(blockRow + rA);
+                        int gc = kBase + int(cA);
+                        float v = 0.0f;
+                        if (gr < m && gc < k) {
+                            v = (p.transA != 0) ? a[gc * m + gr] : a[gr * k + gc];
+                        }
+                        tileA[rA * SA_STRIDE + cA] = v;
+                    }
+                    for (uint idx = tidLinear; idx < BK * BN; idx += 128u) {
+                        uint rB = idx >> 5;
+                        uint cB = idx & 31u;
+                        int gr = kBase + int(rB);
+                        int gc = int(blockCol + cB);
+                        float v = 0.0f;
+                        if (gr < k && gc < n) {
+                            v = (p.transB != 0) ? b[gc * k + gr] : b[gr * n + gc];
+                        }
+                        tileB[rB * SB_STRIDE + cB] = v;
+                    }
                 }
                 threadgroup_barrier(mem_flags::mem_threadgroup);
 
-                for (int kk = 0; kk < 16; kk++) {
-                    acc = fma(tileA[tid.y][kk], tileB[kk][tid.x], acc);
+                for (uint kk = 0; kk < BK; kk += 8u) {
+                    simdgroup_matrix<float, 8, 8> fragA[2];
+                    simdgroup_matrix<float, 8, 8> fragB[2];
+                    for (uint ti = 0; ti < 2u; ++ti)
+                        simdgroup_load(fragA[ti], &tileA[(sgRow + ti * 8u) * SA_STRIDE + kk], SA_STRIDE);
+                    for (uint tj = 0; tj < 2u; ++tj)
+                        simdgroup_load(fragB[tj], &tileB[kk * SB_STRIDE + sgCol + tj * 8u], SB_STRIDE);
+                    for (uint ti = 0; ti < 2u; ++ti)
+                        for (uint tj = 0; tj < 2u; ++tj)
+                            simdgroup_multiply_accumulate(acc[ti][tj], fragA[ti], fragB[tj], acc[ti][tj]);
                 }
                 threadgroup_barrier(mem_flags::mem_threadgroup);
             }
 
-            if (row < p.m && col < p.n) {
-                float val = p.alpha * acc;
-                if (p.biasLen > 0) {
-                    float bv = (p.biasLen == p.n) ? bias[col] : (p.biasLen == 1 ? bias[0] : bias[row * p.n + col]);
-                    val += p.beta * bv;
+            bool fullMN = (int(blockRow + BM) <= m) && (int(blockCol + BN) <= n);
+            if (fullMN && p.alpha == 1.0f && p.biasLen == 0 && p.act == 0) {
+                for (uint ti = 0; ti < 2u; ++ti)
+                    for (uint tj = 0; tj < 2u; ++tj)
+                        simdgroup_store(acc[ti][tj], &c[ulong(blockRow + sgRow + ti * 8u) * uint(n) + blockCol + sgCol + tj * 8u], uint(n));
+            } else {
+                threadgroup float* sgOut = &tileOut[simdId * 64u];
+                uint lane = tidLinear & 31u;
+                for (uint ti = 0; ti < 2u; ++ti) {
+                    for (uint tj = 0; tj < 2u; ++tj) {
+                        simdgroup_store(acc[ti][tj], sgOut, 8u);
+                        simdgroup_barrier(mem_flags::mem_threadgroup);
+                        int baseR = int(blockRow + sgRow + ti * 8u);
+                        int baseC = int(blockCol + sgCol + tj * 8u);
+                        for (uint e = lane; e < 64u; e += 32u) {
+                            int row = baseR + int(e >> 3);
+                            int col = baseC + int(e & 7u);
+                            if (row < m && col < n) {
+                                float val = p.alpha * sgOut[e];
+                                if (p.biasLen > 0) {
+                                    float bv = (p.biasLen == n) ? bias[col] : (p.biasLen == 1 ? bias[0] : bias[row * n + col]);
+                                    val += p.beta * bv;
+                                }
+                                c[row * n + col] = apply_act(val, p.act);
+                            }
+                        }
+                        simdgroup_barrier(mem_flags::mem_threadgroup);
+                    }
                 }
-                c[row * p.n + col] = apply_act(val, p.act);
+            }
+        }
+
+        // Implicit im2col simdgroup_matrix Conv2D for groups==1 (BM=32 spatial, BN=32 outC, BK=16, 5,888 B TG memory).
+        kernel void onnx_conv2d_simdgroup(
+            device const float* x [[buffer(0)]],
+            device const float* w [[buffer(1)]],
+            device const float* bias [[buffer(2)]],
+            device float* y [[buffer(3)]],
+            constant Conv2DParams& p [[buffer(4)]],
+            uint3 tgId [[threadgroup_position_in_grid]],
+            uint tidLinear [[thread_index_in_threadgroup]],
+            uint simdId [[simdgroup_index_in_threadgroup]])
+        {
+            constexpr uint BM = 32u;
+            constexpr uint BN = 32u;
+            constexpr uint BK = 16u;
+            constexpr uint SX_STRIDE = 20u;
+            constexpr uint SW_STRIDE = 36u;
+            threadgroup float tileX[BM * SX_STRIDE];
+            threadgroup float tileW[BK * SW_STRIDE];
+            threadgroup float tileOut[4u * 64u];
+
+            int spatialHW = p.outH * p.outW;
+            int totalM = p.batch * spatialHW;
+            int kHW = p.kH * p.kW;
+            int totalK = p.inC * kHW;
+
+            uint blockM = tgId.y * BM;
+            uint blockN = tgId.x * BN;
+            uint sgRow = (simdId >> 1) * 16u;
+            uint sgCol = (simdId & 1u) * 16u;
+
+            simdgroup_matrix<float, 8, 8> acc[2][2];
+            for (uint ti = 0; ti < 2u; ++ti)
+                for (uint tj = 0; tj < 2u; ++tj)
+                    acc[ti][tj] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+
+            for (int kBase = 0; kBase < totalK; kBase += int(BK)) {
+                for (uint idx = tidLinear; idx < BM * BK; idx += 128u) {
+                    uint rm = idx >> 4;
+                    uint ck = idx & 15u;
+                    int mi = int(blockM + rm);
+                    int ki = kBase + int(ck);
+                    float xv = 0.0f;
+                    if (mi < totalM && ki < totalK) {
+                        int ni = mi / spatialHW;
+                        int hw = mi - ni * spatialHW;
+                        int oh = hw / p.outW;
+                        int ow = hw - oh * p.outW;
+                        int ic = ki / kHW;
+                        int rHW = ki - ic * kHW;
+                        int kh = rHW / p.kW;
+                        int kw = rHW - kh * p.kW;
+                        int ih = oh * p.sH - p.pT + kh * p.dH;
+                        int iw = ow * p.sW - p.pL + kw * p.dW;
+                        if ((uint)ih < (uint)p.inH && (uint)iw < (uint)p.inW) {
+                            xv = x[((ni * p.inC + ic) * p.inH + ih) * p.inW + iw];
+                        }
+                    }
+                    tileX[rm * SX_STRIDE + ck] = xv;
+                }
+                for (uint idx = tidLinear; idx < BK * BN; idx += 128u) {
+                    uint rk = idx >> 5;
+                    uint cn = idx & 31u;
+                    int ki = kBase + int(rk);
+                    int oc = int(blockN + cn);
+                    float wv = 0.0f;
+                    if (ki < totalK && oc < p.outC) {
+                        wv = w[oc * totalK + ki];
+                    }
+                    tileW[rk * SW_STRIDE + cn] = wv;
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+
+                for (uint kk = 0; kk < BK; kk += 8u) {
+                    simdgroup_matrix<float, 8, 8> fragX[2];
+                    simdgroup_matrix<float, 8, 8> fragW[2];
+                    for (uint ti = 0; ti < 2u; ++ti)
+                        simdgroup_load(fragX[ti], &tileX[(sgRow + ti * 8u) * SX_STRIDE + kk], SX_STRIDE);
+                    for (uint tj = 0; tj < 2u; ++tj)
+                        simdgroup_load(fragW[tj], &tileW[kk * SW_STRIDE + sgCol + tj * 8u], SW_STRIDE);
+                    for (uint ti = 0; ti < 2u; ++ti)
+                        for (uint tj = 0; tj < 2u; ++tj)
+                            simdgroup_multiply_accumulate(acc[ti][tj], fragX[ti], fragW[tj], acc[ti][tj]);
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+
+            threadgroup float* sgOut = &tileOut[simdId * 64u];
+            uint lane = tidLinear & 31u;
+            for (uint ti = 0; ti < 2u; ++ti) {
+                for (uint tj = 0; tj < 2u; ++tj) {
+                    simdgroup_store(acc[ti][tj], sgOut, 8u);
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+                    int baseM = int(blockM + sgRow + ti * 8u);
+                    int baseOC = int(blockN + sgCol + tj * 8u);
+                    for (uint e = lane; e < 64u; e += 32u) {
+                        int mi = baseM + int(e >> 3);
+                        int oc = baseOC + int(e & 7u);
+                        if (mi < totalM && oc < p.outC) {
+                            int ni = mi / spatialHW;
+                            int hw = mi - ni * spatialHW;
+                            float sum = sgOut[e] + (p.hasBias != 0 ? bias[oc] : 0.0f);
+                            y[(ni * p.outC + oc) * spatialHW + hw] = apply_act(sum, p.act);
+                        }
+                    }
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+                }
             }
         }
 
@@ -1046,6 +1263,205 @@ internal sealed unsafe class MetalKernelExecutor : IDisposable
                     if (outD < p.headDim) {
                         out[qOff + outD] = rowSum > 0.0f ? acc / rowSum : 0.0f;
                     }
+                }
+            }
+        }
+
+        // Tiled simdgroup_matrix SDPA attention (BR=32, BC=16, D <= 128, D % 8 == 0, 21,248 B TG memory).
+        kernel void onnx_attention_sdpa_simdgroup(
+            device const float* q [[buffer(0)]],
+            device const float* k [[buffer(1)]],
+            device const float* v [[buffer(2)]],
+            device float* out [[buffer(3)]],
+            constant AttentionParams& p [[buffer(4)]],
+            uint3 tgId [[threadgroup_position_in_grid]],
+            uint tid [[thread_index_in_threadgroup]],
+            uint lane [[thread_index_in_simdgroup]],
+            uint simdId [[simdgroup_index_in_threadgroup]])
+        {
+            constexpr uint BR = 32u;
+            constexpr uint BC = 16u;
+            constexpr uint KT_STRIDE = 20u;
+            constexpr uint V_STRIDE = 132u;
+            constexpr uint S_STRIDE = 20u;
+
+            threadgroup float s_Kt[128u * KT_STRIDE];
+            threadgroup float s_V[BC * V_STRIDE];
+            threadgroup float s_S[4u * 8u * S_STRIDE];
+
+            if (p.batch <= 0 || p.qHeads <= 0 || p.qSeq <= 0 || p.kSeq <= 0 || p.headDim <= 0 || p.headDim > 128) return;
+            uint bh = tgId.y;
+            uint qHeads = uint(p.qHeads);
+            uint kvHeads = uint(p.kvHeads > 0 ? p.kvHeads : 1);
+            uint qh = bh % qHeads;
+            uint b = bh / qHeads;
+            if (b >= uint(p.batch)) return;
+
+            uint groupSize = max(1u, qHeads / kvHeads);
+            uint kvh = qh / groupSize;
+            uint D = uint(p.headDim);
+            uint dBlocks = D >> 3;
+            uint qSeq = uint(p.qSeq);
+            uint kSeq = uint(p.kSeq);
+
+            device const float* qBase = q + (ulong(b) * qHeads + qh) * qSeq * D;
+            device const float* kBase = k + (ulong(b) * kvHeads + kvh) * kSeq * D;
+            device const float* vBase = v + (ulong(b) * kvHeads + kvh) * kSeq * D;
+            device float* oBase = out + (ulong(b) * qHeads + qh) * qSeq * D;
+
+            uint qBlockStart = tgId.x * BR;
+            uint qSgStart = qBlockStart + simdId * 8u;
+
+            simdgroup_matrix<float, 8, 8> qFrag[16];
+            simdgroup_matrix<float, 8, 8> oAcc[16];
+            for (uint db = 0; db < dBlocks; ++db) {
+                oAcc[db] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+            }
+
+            for (uint halfIdx = 0; halfIdx < 2u; ++halfIdx) {
+                uint rowBase = qBlockStart + halfIdx * 16u;
+                uint totalQ = 16u * D;
+                for (uint idx = tid; idx < totalQ; idx += 128u) {
+                    uint r = idx / D;
+                    uint c = idx - r * D;
+                    uint qr = rowBase + r;
+                    s_V[r * V_STRIDE + c] = (qr < qSeq) ? qBase[ulong(qr) * D + c] : 0.0f;
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                if ((simdId >> 1) == halfIdx) {
+                    uint localRow = (simdId & 1u) * 8u;
+                    for (uint db = 0; db < dBlocks; ++db) {
+                        simdgroup_load(qFrag[db], &s_V[localRow * V_STRIDE + db * 8u], V_STRIDE);
+                    }
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+
+            threadgroup float* myS = &s_S[simdId * (8u * S_STRIDE)];
+            uint rowInSg = lane >> 2;
+            uint subLane = lane & 3u;
+            uint qRow = qSgStart + rowInSg;
+            uint cBase = subLane * 4u;
+            float m_prev = -INFINITY;
+            float l_prev = 0.0f;
+
+            uint blockMaxQ = min(qBlockStart + BR - 1u, qSeq - 1u);
+            uint maxK = (p.isCausal != 0) ? min(kSeq, blockMaxQ + 1u) : kSeq;
+
+            for (uint kStart = 0; kStart < maxK; kStart += BC) {
+                uint tileLen = min(BC, maxK - kStart);
+                uint totalKV = BC * D;
+                for (uint idx = tid; idx < totalKV; idx += 128u) {
+                    uint j = idx / D;
+                    uint d = idx - j * D;
+                    s_Kt[d * KT_STRIDE + j] = (j < tileLen) ? kBase[ulong(kStart + j) * D + d] : 0.0f;
+                    s_V[j * V_STRIDE + d] = (j < tileLen) ? vBase[ulong(kStart + j) * D + d] : 0.0f;
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+
+                simdgroup_matrix<float, 8, 8> sFrag0 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+                simdgroup_matrix<float, 8, 8> sFrag1 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+                for (uint db = 0; db < dBlocks; ++db) {
+                    simdgroup_matrix<float, 8, 8> k0, k1;
+                    simdgroup_load(k0, &s_Kt[(db * 8u) * KT_STRIDE], KT_STRIDE);
+                    simdgroup_load(k1, &s_Kt[(db * 8u) * KT_STRIDE + 8u], KT_STRIDE);
+                    simdgroup_multiply_accumulate(sFrag0, qFrag[db], k0, sFrag0);
+                    simdgroup_multiply_accumulate(sFrag1, qFrag[db], k1, sFrag1);
+                }
+
+                simdgroup_store(sFrag0, myS, S_STRIDE);
+                simdgroup_store(sFrag1, myS + 8u, S_STRIDE);
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+
+                float sVals[4];
+                float m_tile = -INFINITY;
+                for (uint u = 0; u < 4u; ++u) {
+                    uint j = cBase + u;
+                    float s = -INFINITY;
+                    if (j < tileLen && qRow < qSeq && (p.isCausal == 0 || kStart + j <= qRow)) {
+                        s = myS[rowInSg * S_STRIDE + j] * p.scale;
+                    }
+                    sVals[u] = s;
+                    m_tile = fmax(m_tile, s);
+                }
+                m_tile = fmax(m_tile, simd_shuffle_xor(m_tile, 1u));
+                m_tile = fmax(m_tile, simd_shuffle_xor(m_tile, 2u));
+
+                float m_new = fmax(m_prev, m_tile);
+                float alpha = (!isfinite(m_prev) || !isfinite(m_new)) ? 0.0f : exp(m_prev - m_new);
+                float l_tile = 0.0f;
+                for (uint u = 0; u < 4u; ++u) {
+                    float pr = (!isfinite(sVals[u]) || !isfinite(m_new)) ? 0.0f : exp(sVals[u] - m_new);
+                    myS[rowInSg * S_STRIDE + cBase + u] = pr;
+                    l_tile += pr;
+                }
+                l_tile += simd_shuffle_xor(l_tile, 1u);
+                l_tile += simd_shuffle_xor(l_tile, 2u);
+                l_prev = alpha * l_prev + l_tile;
+                m_prev = m_new;
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+
+                simdgroup_matrix<float, 8, 8> pFrag0, pFrag1;
+                simdgroup_load(pFrag0, myS, S_STRIDE);
+                simdgroup_load(pFrag1, myS + 8u, S_STRIDE);
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+
+                if (kStart > 0u) {
+                    myS[rowInSg * S_STRIDE + cBase + 0u] = (cBase + 0u == rowInSg) ? alpha : 0.0f;
+                    myS[rowInSg * S_STRIDE + cBase + 1u] = (cBase + 1u == rowInSg) ? alpha : 0.0f;
+                    myS[rowInSg * S_STRIDE + cBase + 2u] = (cBase + 2u == rowInSg) ? alpha : 0.0f;
+                    myS[rowInSg * S_STRIDE + cBase + 3u] = (cBase + 3u == rowInSg) ? alpha : 0.0f;
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+
+                    simdgroup_matrix<float, 8, 8> alphaMat;
+                    simdgroup_load(alphaMat, myS, S_STRIDE);
+                    for (uint db = 0; db < dBlocks; ++db) {
+                        simdgroup_matrix<float, 8, 8> scaled = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+                        simdgroup_multiply_accumulate(scaled, alphaMat, oAcc[db], scaled);
+                        oAcc[db] = scaled;
+                    }
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+                }
+
+                for (uint db = 0; db < dBlocks; ++db) {
+                    simdgroup_matrix<float, 8, 8> v0, v1;
+                    simdgroup_load(v0, &s_V[db * 8u], V_STRIDE);
+                    simdgroup_load(v1, &s_V[8u * V_STRIDE + db * 8u], V_STRIDE);
+                    simdgroup_multiply_accumulate(oAcc[db], pFrag0, v0, oAcc[db]);
+                    simdgroup_multiply_accumulate(oAcc[db], pFrag1, v1, oAcc[db]);
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+
+            float invL = (l_prev > 0.0f) ? (1.0f / l_prev) : 0.0f;
+            myS[rowInSg * S_STRIDE + cBase + 0u] = (cBase + 0u == rowInSg) ? invL : 0.0f;
+            myS[rowInSg * S_STRIDE + cBase + 1u] = (cBase + 1u == rowInSg) ? invL : 0.0f;
+            myS[rowInSg * S_STRIDE + cBase + 2u] = (cBase + 2u == rowInSg) ? invL : 0.0f;
+            myS[rowInSg * S_STRIDE + cBase + 3u] = (cBase + 3u == rowInSg) ? invL : 0.0f;
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+
+            simdgroup_matrix<float, 8, 8> invLMat;
+            simdgroup_load(invLMat, myS, S_STRIDE);
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+
+            bool fullRows = (qSgStart + 8u <= qSeq);
+            for (uint db = 0; db < dBlocks; ++db) {
+                simdgroup_matrix<float, 8, 8> outFrag = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+                simdgroup_multiply_accumulate(outFrag, invLMat, oAcc[db], outFrag);
+                if (fullRows) {
+                    simdgroup_store(outFrag, &oBase[ulong(qSgStart) * D + db * 8u], D);
+                } else {
+                    simdgroup_store(outFrag, myS, S_STRIDE);
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+                    for (uint e = lane; e < 64u; e += 32u) {
+                        uint rr = e >> 3;
+                        uint cc = e & 7u;
+                        uint gr = qSgStart + rr;
+                        if (gr < qSeq) {
+                            oBase[ulong(gr) * D + db * 8u + cc] = myS[rr * S_STRIDE + cc];
+                        }
+                    }
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
                 }
             }
         }
