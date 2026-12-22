@@ -3,7 +3,7 @@
 ## 1. Prerequisites
 
 - Install the .NET 10 SDK.
-- Reference `Glacier.Onnx` (`2.0.1`), `Glacier.Onnx.Gpu` (`2.0.1`, backed by `Glacier.Gpu 2.0.0`), or build `Glacier.Onnx.Cli` (`glacier-convert`).
+- Reference `Glacier.Onnx` (`2.1.0`), `Glacier.Onnx.Gpu` (`2.1.0`, backed by `Glacier.Gpu 2.1.0`), or build `Glacier.Onnx.Cli` (`glacier-convert`).
 
 ## 2. Parse and Execute an ONNX Model
 
@@ -84,9 +84,9 @@ GlacierGraph graph = ModelConverter.LoadAuto("model.keras");
 var (safetensorsPath, manifestPath) = ModelConverter.ExportSafetensorsPackage(graph, "out/model");
 ```
 
-## 5. Hardware GPU Execution (`Glacier.Onnx.Gpu` & `Glacier.Gpu 2.0.0`)
+## 5. Hardware GPU Execution (`Glacier.Onnx.Gpu` & `Glacier.Gpu 2.1.0`)
 
-Attach `GlacierGpuGraphBackend` when compiling a `GraphSession` to partition and execute supported subgraphs on NVIDIA CUDA, AMD ROCm/HIP, Vulkan SPIR-V, or hardware DirectML/D3D12:
+Attach `GlacierGpuGraphBackend` when compiling a `GraphSession` to partition and execute supported subgraphs on NVIDIA CUDA, AMD ROCm/HIP, Vulkan SPIR-V, hardware DirectML/D3D12, or Apple Silicon Metal 4 (`MetalKernelExecutor`):
 
 ```csharp
 using Glacier.Onnx.Gpu;
