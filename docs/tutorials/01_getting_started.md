@@ -1,6 +1,6 @@
 # Tutorial 01: Getting Started with Glacier.Onnx
 
-This tutorial walks through loading a conformance-tested `.onnx` or `.tflite` model in pure C#, compiling a `GraphSession` (`v2.0.1`), running zero-allocation steady-state inference with `ExecutionWorkspace`, optionally offloading subgraphs via `Glacier.Onnx.Gpu` (`Glacier.Gpu 2.0.0`), and exporting weights to `.safetensors`.
+This tutorial walks through loading a conformance-tested `.onnx` or `.tflite` model in pure C#, compiling a `GraphSession` (`v2.1.0`), running zero-allocation steady-state inference with `ExecutionWorkspace`, optionally offloading subgraphs via `Glacier.Onnx.Gpu` (`Glacier.Gpu 2.1.0`), and exporting weights to `.safetensors`.
 
 ## Prerequisites
 
@@ -12,7 +12,7 @@ This tutorial walks through loading a conformance-tested `.onnx` or `.tflite` mo
 dotnet new console -n OnnxQuickstart
 cd OnnxQuickstart
 dotnet add package Glacier.Onnx
-# Optional multi-vendor GPU subgraph backend (CUDA, HIP, Vulkan, DirectML):
+# Optional multi-vendor GPU subgraph backend (CUDA, HIP, Vulkan, DirectML, Metal 4):
 dotnet add package Glacier.Onnx.Gpu
 ```
 
