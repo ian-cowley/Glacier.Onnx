@@ -471,9 +471,14 @@ public sealed class V2DeepUnitAndBoundaryTests
             float[] payload = [1.0f, 2.0f, 3.0f, 4.0f];
             File.WriteAllBytes(confinedFile, MemoryMarshal.AsBytes(payload.AsSpan()).ToArray());
 
-            // Valid nested relative path resolves inside tmpDir
+            // Valid nested relative path resolves inside tmpDir (macOS canonicalizes /var and /tmp via /private)
             string resolved = MemoryMappedTensorStore.ResolveConfinedPath(tmpDir, Path.Combine("sub", "weights.bin"));
-            Assert.Equal(Path.GetFullPath(confinedFile), resolved);
+            string expectedPath = Path.GetFullPath(confinedFile);
+            if (OperatingSystem.IsMacOS() && string.Equals(resolved, "/private" + expectedPath, StringComparison.Ordinal))
+            {
+                expectedPath = resolved;
+            }
+            Assert.Equal(expectedPath, resolved);
 
             // Escape attempts must fail cleanly
             Assert.Throws<InvalidDataException>(() => MemoryMappedTensorStore.ResolveConfinedPath(tmpDir, "../escape.bin"));

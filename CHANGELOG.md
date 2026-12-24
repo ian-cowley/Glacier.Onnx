@@ -4,6 +4,22 @@ All notable changes to `Glacier.Onnx` appear in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [2.1.0] - 2026-12-21
+
+### Added
+- Bare-metal Apple Silicon Metal 4 executor (`MetalKernelExecutor.cs`) and MSL ONNX kernels (`gemm`, `conv2d`, `rmsnorm`, causal SDPA `attention`) wired into `GlacierGpuGraphBackend.cs`, with `MetalOnnxBackendTests.cs`.
+- SharpFuzz libFuzzer harnesses (`fuzz/Glacier.Onnx.Fuzz/`), ONNX/TensorFlow regression seeds, and `.github/workflows/fuzz.yml`.
+
+### Changed
+- Bumped `Glacier.Gpu` dependency `2.0.0 -> 2.1.0` across `Glacier.Onnx.Gpu` (and bumped `Glacier.Onnx.Cli` to `2.1.0`).
+
+### Verified Apple M6 Benchmarks
+Measured on `MTLGPUFamilyApple11`, `macOS 27.3.0`, `.NET 10.0.16`, Release, warm `MetalKernelExecutor` (`DOTNET_GCHeapHardLimit=0x200000000`):
+- `onnx_gemm` (`512x512x512`): `595.40 GFLOPS` (median `0.4508 ms`).
+- `onnx_conv2d` (`N=1,C=64->64,56x56,3x3`): `206.41 GFLOPS` (median `1.1201 ms`).
+- `onnx_rmsnorm` (`16x4096`): `4.419 GB/s` (median `0.1224 ms`).
+- `onnx_attention_sdpa` (`B=1,H=8,S=256,D=64`, causal): `255.41 GFLOPS` (median `0.5255 ms`).
+
 ## [2.0.1] - 2026-12-15
 
 ### Changed

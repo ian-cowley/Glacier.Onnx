@@ -13,7 +13,7 @@
     <NoWarn>$(NoWarn);CS1591;CS8981</NoWarn>
 
     <PackageId>Glacier.Onnx</PackageId>
-    <Version>2.0.1</Version>
+    <Version>2.1.0</Version>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier High-Performance Ecosystem</Company>
     <Description>Pure C# .NET 10 Native AOT zero-dependency ONNX, TFLite FlatBuffers, TensorFlow GraphDef, Keras, and Safetensors model parser, converter, INT8/UINT8 quantized runtime, and SIMD-accelerated GraphSession execution engine.</Description>
@@ -23,7 +23,8 @@
     <RepositoryType>git</RepositoryType>
     <PackageTags>onnx;tflite;tensorflow;keras;safetensors;flatbuffers;protobuf;quantization;int8;simd;net10;aot;glacier</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageReleaseNotes>v2.0.0: Zero-alloc ExecutionWorkspace and Span/NamedTensorView Run APIs, compile-time GraphOptimizer (Conv+BN folding, inverse Transpose cancellation, QDQ pruning, FunctionProto inlining, fused activations), cache-blocked AVX-512 GEMM and AVX-VNNI INT8 kernels, MemoryMappedTensorStore (&gt;2 GB external weights), native FP16/BF16/FP8/INT4 storage, Opset 21-23 Attention/GQA/RoPE/RMSNorm/MatMulNBits and detection ops, dynamic ShapeKey plan cache, and Glacier.Onnx.Gpu multi-vendor backend.</PackageReleaseNotes>
+    <PackageReleaseNotes>v2.1.0: Added bare-metal Apple Silicon Metal 4 executor and MSL ONNX kernels (gemm, conv2d, rmsnorm, SDPA attention); aligned Glacier.Gpu 2.1.0 dependency; added SharpFuzz libFuzzer harnesses.
+v2.0.0: Zero-alloc ExecutionWorkspace and Span/NamedTensorView Run APIs, compile-time GraphOptimizer (Conv+BN folding, inverse Transpose cancellation, QDQ pruning, FunctionProto inlining, fused activations), cache-blocked AVX-512 GEMM and AVX-VNNI INT8 kernels, MemoryMappedTensorStore (&gt;2 GB external weights), native FP16/BF16/FP8/INT4 storage, Opset 21-23 Attention/GQA/RoPE/RMSNorm/MatMulNBits and detection ops, dynamic ShapeKey plan cache, and Glacier.Onnx.Gpu multi-vendor backend.</PackageReleaseNotes>
   </PropertyGroup>
 
   <ItemGroup>
